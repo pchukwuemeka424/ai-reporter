@@ -1,0 +1,11 @@
+Object.assign(process.env, { NODE_ENV: "test" });
+process.env.MONGODB_URI ??= "mongodb://127.0.0.1:27017/cybershield_test";
+process.env.MONGODB_DB ??= "cybershield_test";
+process.env.REDIS_URL ??= "redis://127.0.0.1:6379";
+process.env.AUTH_SECRET ??= "test-auth-secret-value";
+process.env.ENCRYPTION_KEY ??= "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+process.env.CRON_SECRET ??= "test-cron-secret-value";
+process.env.APP_URL ??= "http://localhost:3000";
+process.env.TELEGRAM_AUTHORIZED_USER_IDS ??= "12345";
+process.env.TELEGRAM_WEBHOOK_SECRET ??= "telegram-secret";
+process.env.DEFAULT_LLM_PROVIDER ??= "openrouter";

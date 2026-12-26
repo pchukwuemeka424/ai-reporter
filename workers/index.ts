@@ -1,0 +1,85 @@
+import "dotenv/config";
+import { Worker } from "bullmq";
+import { loadEnv, getEnv, hasTelegramConfig } from "../src/config/env";
+import { connectDatabase } from "../src/lib/database/connection";
+import { getRedis } from "../src/lib/redis/client";
+import { QUEUE_NAMES, getDeadLetterQueue } from "../src/lib/queue/queues";
+import { logger } from "../src/lib/logging/logger";
+import { runDailyWorkflow } from "../src/workflows/daily-content/run";
+import { pollTelegramUpdates } from "../src/lib/telegram/bot";
+import { ensureDefaults } from "../src/services/settings/settings.service";
+
+async function main() {
+  loadEnv();
+  await connectDatabase();
+  await ensureDefaults();
+  const connection = getRedis();
+  const env = getEnv();
+
+  const dailyWorker = new Worker(
+    QUEUE_NAMES.daily,
+    async (job) => {
+      await runDailyWorkflow(String(job.data.jobId));
+    },
+    {
+      connection,
+      concurrency: 1,
+      lockDuration: env.WORKFLOW_TIMEOUT_MS,
+    },
+  );
+
+  dailyWorker.on("failed", async (job, error) => {
+    logger.error({ err: error, jobId: job?.id }, "Daily worker job failed");
+    if (job && job.attemptsMade >= (job.opts.attempts ?? 1)) {
+      await getDeadLetterQueue().add("failed-daily", {
+        jobId: job.id,
+        error: error.message,
+        data: job.data,
+      });
+    }
+  });
+
+  const researchWorker = new Worker(
+    QUEUE_NAMES.research,
+    async (job) => {
+      logger.info({ jobId: job.id }, "Research ingestion job received");
+    },
+    { connection },
+  );
+
+  const contentWorker = new Worker(
+    QUEUE_NAMES.content,
+    async (job) => {
+      logger.info({ jobId: job.id }, "Content revision job received");
+    },
+    { connection },
+  );
+
+  logger.info("CyberShield workers started");
+
+  if (env.TELEGRAM_POLLING && hasTelegramConfig()) {
+    let offset = 0;
+    const loop = async () => {
+      try {
+        offset = await pollTelegramUpdates(offset);
+      } catch (error) {
+        logger.error({ err: error }, "Telegram polling failed");
+      } finally {
+        setTimeout(loop, 1000);
+      }
+    };
+    void loop();
+  }
+
+  const shutdown = async () => {
+    await Promise.all([dailyWorker.close(), researchWorker.close(), contentWorker.close()]);
+    process.exit(0);
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+}
+
+main().catch((error) => {
+  logger.fatal({ err: error }, "Worker process failed to start");
+  process.exit(1);
+});

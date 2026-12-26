@@ -1,9 +1,26 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  /* config options here */
-  cacheComponents: true,
-  partialPrefetching: true,
+  reactStrictMode: true,
+  poweredByHeader: false,
+  serverExternalPackages: [
+    "mongoose",
+    "mongodb",
+    "ioredis",
+    "bullmq",
+    "pino",
+    "pino-pretty",
+    "jsdom",
+    "pdf-parse",
+    "mammoth",
+    "bcryptjs",
+    "ws",
+  ],
+  experimental: {
+    serverActions: {
+      bodySizeLimit: "12mb",
+    },
+  },
   turbopack: {
     rules: {
       "*.css": {

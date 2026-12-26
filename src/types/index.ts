@@ -1,0 +1,112 @@
+export type UserRole = "admin" | "editor";
+
+export type Platform = "facebook" | "linkedin";
+
+export type DraftStatus =
+  | "generating"
+  | "pending_review"
+  | "fact_check_failed"
+  | "safety_failed"
+  | "quality_failed"
+  | "pending_approval"
+  | "approved"
+  | "rejected"
+  | "revision_requested"
+  | "regenerating"
+  | "manually_published";
+
+export type ApprovalDecision =
+  | "approve"
+  | "edit"
+  | "regenerate"
+  | "reject"
+  | "view_sources";
+
+export type WorkflowStatus =
+  | "queued"
+  | "running"
+  | "completed"
+  | "failed"
+  | "cancelled";
+
+export type AgentName =
+  | "threat-intelligence"
+  | "research-verification"
+  | "risk-analysis"
+  | "content-strategy"
+  | "facebook-writer"
+  | "linkedin-writer"
+  | "fact-checker"
+  | "safety-compliance"
+  | "editorial-quality";
+
+export type LlmRole =
+  | "research"
+  | "analysis"
+  | "writing"
+  | "factChecking"
+  | "editorial";
+
+export type SourceReliability =
+  | "primary"
+  | "official"
+  | "reputable"
+  | "secondary"
+  | "unverified";
+
+export type TopicKind = "breaking" | "evergreen";
+
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface QualityScores {
+  factualAccuracy: number;
+  timeliness: number;
+  engagement: number;
+  originality: number;
+  clarity: number;
+  sourceQuality: number;
+  total: number;
+}
+
+export interface TopicScoreBreakdown {
+  relevance: number;
+  freshness: number;
+  significance: number;
+  audienceInterest: number;
+  evidence: number;
+  originality: number;
+  total: number;
+}
+
+export interface EvidenceRecord {
+  sourceUrl: string;
+  sourceTitle: string;
+  publisher: string;
+  publicationDate?: string;
+  retrievalDate: string;
+  extractedText: string;
+  reliability: SourceReliability;
+  claimsSupported: string[];
+}
+
+export interface RetrievedChunk {
+  documentId: string;
+  chunkId: string;
+  title: string;
+  text: string;
+  score: number;
+  sourceUrl?: string;
+  publisher?: string;
+  category?: string;
+}
+
+export interface SessionUser {
+  id: string;
+  email: string;
+  name: string;
+  role: UserRole;
+}
