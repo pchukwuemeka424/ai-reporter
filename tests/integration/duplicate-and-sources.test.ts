@@ -19,6 +19,7 @@ describe("duplicate detection and source verification", () => {
     expect(
       verificationPassed([
         {
+          ref: "S1",
           sourceUrl: "https://www.cisa.gov",
           sourceTitle: "Advisory",
           publisher: "CISA",

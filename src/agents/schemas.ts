@@ -4,10 +4,8 @@ export const researchOutputSchema = z.object({
   findings: z.array(
     z.object({
       claim: z.string(),
-      sourceUrl: z.string(),
-      sourceTitle: z.string(),
-      publisher: z.string(),
-      excerpt: z.string(),
+      source: z.string(),
+      excerpt: z.string().default(""),
     }),
   ),
   summary: z.string(),
@@ -16,7 +14,12 @@ export const researchOutputSchema = z.object({
 
 export const verificationOutputSchema = z.object({
   verified: z.boolean(),
-  confirmedFacts: z.array(z.string()),
+  confirmedFacts: z.array(
+    z.union([
+      z.object({ fact: z.string(), sources: z.array(z.string()).default([]) }),
+      z.string().transform((fact) => ({ fact, sources: [] as string[] })),
+    ]),
+  ),
   speculativeClaims: z.array(z.string()).default([]),
   conflicts: z.array(z.string()).default([]),
   excludedClaims: z.array(z.string()).default([]),

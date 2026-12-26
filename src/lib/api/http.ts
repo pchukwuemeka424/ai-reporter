@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { ZodError } from "zod";
-import { AuthError } from "@/lib/auth/guards";
+import { UserError } from "@/lib/errors";
 import { logger } from "@/lib/logging/logger";
 
 export function jsonOk<T>(data: T, status = 200): NextResponse {
@@ -12,7 +12,7 @@ export function jsonError(message: string, status = 400, details?: unknown): Nex
 }
 
 export function handleRouteError(error: unknown): NextResponse {
-  if (error instanceof AuthError) {
+  if (error instanceof UserError) {
     return jsonError(error.message, error.status);
   }
   if (error instanceof ZodError) {

@@ -3,6 +3,7 @@ import { ResearchSource } from "@/models/ResearchSource";
 import { ResearchSourceRegistry } from "@/models/ResearchSourceRegistry";
 import { hashContent } from "@/lib/rag/extract";
 import { logger } from "@/lib/logging/logger";
+import { truncate } from "@/lib/utils";
 import type { SourceReliability } from "@/types";
 
 export interface IntelligenceItem {
@@ -15,15 +16,47 @@ export interface IntelligenceItem {
   sourceKey: string;
   cveIds: string[];
   retrieved: boolean;
+  /** Set once the item has been stored. */
+  sourceId?: string;
 }
 
-function extractCves(text: string): string[] {
+interface NvdPayload {
+  totalResults?: number;
+  vulnerabilities?: Array<{
+    cve?: {
+      id?: string;
+      published?: string;
+      descriptions?: Array<{ lang?: string; value?: string }>;
+    };
+  }>;
+}
+
+interface KevPayload {
+  vulnerabilities?: Array<{
+    cveID?: string;
+    vendorProject?: string;
+    product?: string;
+    vulnerabilityName?: string;
+    dateAdded?: string;
+    shortDescription?: string;
+    requiredAction?: string;
+  }>;
+}
+
+const KEV_LIMIT = 25;
+const NVD_PAGE = 50;
+
+export function extractCves(text: string): string[] {
   return [...new Set((text.match(/CVE-\d{4}-\d{4,7}/gi) ?? []).map((item) => item.toUpperCase()))];
 }
 
-async function persistSource(item: IntelligenceItem, extractedContent: string, workflowRunId?: string) {
+async function persistSource(
+  item: IntelligenceItem,
+  extractedContent: string,
+  workflowRunId?: string,
+): Promise<IntelligenceItem> {
   const contentHash = hashContent(`${item.url}:${extractedContent}`);
-  await ResearchSource.updateOne(
+  const stored = await ResearchSource.findOneAndUpdate(
     { contentHash },
     {
       $setOnInsert: {
@@ -40,24 +73,25 @@ async function persistSource(item: IntelligenceItem, extractedContent: string, w
         reliability: item.reliability,
         workflowRunId,
       },
+      $set: { cveIds: item.cveIds, lastSeenAt: new Date() },
     },
-    { upsert: true },
+    { upsert: true, returnDocument: "after" },
   );
+  return { ...item, sourceId: String(stored._id) };
 }
 
-async function ingestNvd(): Promise<IntelligenceItem[]> {
-  const since = new Date(Date.now() - 3 * 24 * 60 * 60 * 1000).toISOString();
-  const url = `https://services.nvd.nist.gov/rest/json/cves/2.0?pubStartDate=${encodeURIComponent(since)}&resultsPerPage=20`;
-  const payload = await fetchJson<{
-    vulnerabilities?: Array<{
-      cve?: {
-        id?: string;
-        published?: string;
-        descriptions?: Array<{ lang?: string; value?: string }>;
-      };
-    }>;
-  }>(url);
+/** NVD rejects a start date without an end date. */
+export function buildNvdUrl(now = new Date(), days = 3, startIndex = 0): string {
+  const params = new URLSearchParams({
+    pubStartDate: new Date(now.getTime() - days * 24 * 60 * 60 * 1000).toISOString(),
+    pubEndDate: now.toISOString(),
+    resultsPerPage: String(NVD_PAGE),
+    startIndex: String(startIndex),
+  });
+  return `https://services.nvd.nist.gov/rest/json/cves/2.0?${params}`;
+}
 
+export function parseNvd(payload: NvdPayload): IntelligenceItem[] {
   return (payload.vulnerabilities ?? []).flatMap((entry) => {
     const id = entry.cve?.id;
     if (!id) return [];
@@ -67,7 +101,7 @@ async function ingestNvd(): Promise<IntelligenceItem[]> {
       "";
     return [
       {
-        title: id,
+        title: description ? `${id}: ${truncate(description.split(/(?<=\.)\s/)[0], 140)}` : id,
         url: `https://nvd.nist.gov/vuln/detail/${id}`,
         publisher: "NIST NVD",
         summary: description,
@@ -81,31 +115,28 @@ async function ingestNvd(): Promise<IntelligenceItem[]> {
   });
 }
 
-async function ingestCisaKev(): Promise<IntelligenceItem[]> {
-  const payload = await fetchJson<{
-    vulnerabilities?: Array<{
-      cveID?: string;
-      vendorProject?: string;
-      product?: string;
-      vulnerabilityName?: string;
-      dateAdded?: string;
-      shortDescription?: string;
-      requiredAction?: string;
-    }>;
-  }>("https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json");
+/** NVD lists oldest first, so the newest entries are on the last page. */
+async function fetchLatestNvd(): Promise<IntelligenceItem[]> {
+  const now = new Date();
+  const first = await fetchJson<NvdPayload>(buildNvdUrl(now));
+  const total = first.totalResults ?? 0;
+  if (total <= NVD_PAGE) return parseNvd(first);
+  return parseNvd(await fetchJson<NvdPayload>(buildNvdUrl(now, 3, total - NVD_PAGE)));
+}
 
-  return (payload.vulnerabilities ?? [])
-    .slice(-25)
-    .reverse()
+/** The catalogue's order is not guaranteed, so sort by date before taking the newest. */
+export function parseKev(payload: KevPayload, limit = KEV_LIMIT): IntelligenceItem[] {
+  return [...(payload.vulnerabilities ?? [])]
+    .sort((a, b) => (b.dateAdded ?? "").localeCompare(a.dateAdded ?? ""))
+    .slice(0, limit)
     .flatMap((entry) => {
       if (!entry.cveID) return [];
-      const summary = [entry.shortDescription, entry.requiredAction].filter(Boolean).join(" ");
       return [
         {
           title: `${entry.cveID}: ${entry.vulnerabilityName ?? entry.product ?? "Known exploited vulnerability"}`,
-          url: `https://www.cisa.gov/known-exploited-vulnerabilities-catalog`,
+          url: `https://www.cisa.gov/known-exploited-vulnerabilities-catalog?search_api_fulltext=${encodeURIComponent(entry.cveID)}`,
           publisher: "CISA",
-          summary,
+          summary: [entry.shortDescription, entry.requiredAction].filter(Boolean).join(" "),
           publishedAt: entry.dateAdded ? new Date(entry.dateAdded) : undefined,
           reliability: "official" as const,
           sourceKey: "cisa-kev",
@@ -123,17 +154,13 @@ export async function ingestConfiguredSources(workflowRunId?: string): Promise<I
   for (const source of registries) {
     try {
       if (source.type === "nvd") {
-        const nvdItems = await ingestNvd();
-        for (const item of nvdItems) {
-          await persistSource(item, item.summary, workflowRunId);
+        for (const item of await fetchLatestNvd()) {
+          items.push(await persistSource(item, item.summary, workflowRunId));
         }
-        items.push(...nvdItems);
       } else if (source.type === "cisa-kev") {
-        const kevItems = await ingestCisaKev();
-        for (const item of kevItems) {
-          await persistSource(item, item.summary, workflowRunId);
+        for (const item of parseKev(await fetchJson<KevPayload>(source.url))) {
+          items.push(await persistSource(item, item.summary, workflowRunId));
         }
-        items.push(...kevItems);
       } else if (source.type === "rss") {
         const feed = await fetchRssItems(source.url);
         for (const entry of feed.items) {
@@ -158,15 +185,14 @@ export async function ingestConfiguredSources(workflowRunId?: string): Promise<I
             retrieved,
           };
           if (retrieved) {
-            await persistSource(item, text, workflowRunId);
-            items.push(item);
+            items.push(await persistSource(item, text, workflowRunId));
           }
         }
       }
 
       await ResearchSourceRegistry.updateOne(
         { _id: source._id },
-        { $set: { lastFetchedAt: new Date(), lastError: undefined } },
+        { $set: { lastFetchedAt: new Date() }, $unset: { lastError: 1 } },
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : "Source ingestion failed";

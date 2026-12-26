@@ -1,16 +1,26 @@
 import { formatInTimeZone } from "date-fns-tz";
-import { getEnv } from "@/config/env";
+import { getEnv, hasTelegramConfig } from "@/config/env";
 import { connectDatabase } from "@/lib/database/connection";
 import { acquireLock, releaseLock } from "@/lib/queue/locks";
 import { logger } from "@/lib/logging/logger";
+import { TopicRejectedError } from "@/lib/errors";
+import { isDuplicateTopic } from "@/lib/topics/scoring";
 import { ScheduledJob } from "@/models/ScheduledJob";
+import { Topic } from "@/models/Topic";
 import { WorkflowRun } from "@/models/WorkflowRun";
 import { ContentDraft } from "@/models/ContentDraft";
-import { discoverAndSelectTopics } from "@/services/topics/discovery.service";
+import {
+  rankTopicCandidates,
+  saveRunnersUp,
+  selectCandidate,
+  selectEvergreenTopic,
+} from "@/services/topics/discovery.service";
 import { generateDraftsForTopic } from "@/services/content/content.service";
 import { ensureDefaults, getSettings } from "@/services/settings/settings.service";
 import { notifyAdministrator, sendDraftForApproval } from "@/lib/telegram/bot";
-import { hasTelegramConfig } from "@/config/env";
+
+/** Extra candidates to try when earlier ones fail verification. */
+const MAX_REPLACEMENTS = 4;
 
 async function setStage(workflowId: string, name: string, status: string, error?: string) {
   await WorkflowRun.updateOne(
@@ -28,6 +38,31 @@ async function setStage(workflowId: string, name: string, status: string, error?
       },
     },
   );
+}
+
+interface SelectedTopic {
+  _id: unknown;
+  title: string;
+}
+
+/** A Telegram outage must not fail a run whose drafts are already saved. */
+async function notifyDrafts(draftIds: string[]) {
+  if (!hasTelegramConfig()) return;
+  const chatId = getEnv().telegramAuthorizedUserIds[0];
+  try {
+    const pending = await ContentDraft.find({ _id: { $in: draftIds }, status: "pending_approval" });
+    if (pending.length === 0) {
+      await notifyAdministrator(
+        chatId,
+        "Daily workflow finished, but no drafts passed the fact-check, safety and quality checks. They can be reworked in Content Studio.",
+      );
+    }
+    for (const draft of pending) {
+      await sendDraftForApproval(String(draft._id), chatId);
+    }
+  } catch (error) {
+    logger.error({ err: error }, "Drafts were saved but could not be sent to Telegram");
+  }
 }
 
 export async function enqueueDailyWorkflow(options: {
@@ -88,40 +123,61 @@ export async function runDailyWorkflow(jobId: string) {
   await job.save();
 
   try {
-    await setStage(String(workflow._id), "research-ingestion", "running");
-    const discovery = await discoverAndSelectTopics(String(workflow._id));
-    await setStage(String(workflow._id), "topic-selection", "completed");
+    const workflowId = String(workflow._id);
+    await setStage(workflowId, "research-ingestion", "running");
+    const candidates = await rankTopicCandidates(workflowId);
+    await setStage(workflowId, "topic-selection", "completed");
 
+    const settings = await getSettings();
+    const target = settings.dailyTopicCount ?? 1;
     const draftIds: string[] = [];
-    for (const topic of discovery.selected) {
-      await setStage(String(workflow._id), `generate:${topic.title}`, "running");
-      const generated = await generateDraftsForTopic(String(topic._id), String(workflow._id));
-      if (!generated.facebook || !generated.linkedin) {
-        throw new Error("Draft persistence failed");
+    const rejections: string[] = [];
+    const draftedTitles: string[] = [];
+
+    const generate = async (topic: SelectedTopic) => {
+      await setStage(workflowId, `generate:${topic.title}`, "running");
+      try {
+        const generated = await generateDraftsForTopic(String(topic._id), workflowId);
+        draftIds.push(String(generated.facebook._id), String(generated.linkedin._id));
+        draftedTitles.push(topic.title);
+        job.topicIds.push(topic._id);
+        await job.save();
+      } catch (error) {
+        if (!(error instanceof TopicRejectedError)) {
+          // Not the topic's fault, so leave it available for the next attempt.
+          await Topic.updateOne({ _id: topic._id }, { $set: { status: "discovered" } });
+          throw error;
+        }
+        rejections.push(`${topic.title}: ${error.message}`);
+        await setStage(workflowId, `skipped:${topic.title}`, "skipped", error.message);
       }
-      draftIds.push(String(generated.facebook._id), String(generated.linkedin._id));
+    };
+
+    let position = 0;
+    while (
+      job.topicIds.length < target &&
+      position < candidates.length &&
+      rejections.length <= MAX_REPLACEMENTS
+    ) {
+      const candidate = candidates[position];
+      position += 1;
+      if (isDuplicateTopic(candidate.item.title, draftedTitles)) continue;
+      await generate(await selectCandidate(candidate, workflowId));
+    }
+    await saveRunnersUp(candidates.slice(position), workflowId);
+
+    if (job.topicIds.length === 0) {
+      const evergreen = await selectEvergreenTopic(workflowId);
+      if (evergreen) await generate(evergreen);
+    }
+    if (job.topicIds.length === 0) {
+      throw new Error(`No topic could be verified. ${rejections.join(" | ")}`.trim());
     }
 
-    workflow.topicIds = discovery.selected.map((topic) => topic._id);
+    workflow.topicIds = job.topicIds;
     workflow.draftIds = draftIds as unknown as typeof workflow.draftIds;
     await workflow.save();
-
-    if (hasTelegramConfig()) {
-      const chatId = env.telegramAuthorizedUserIds[0];
-      const pending = await ContentDraft.find({
-        _id: { $in: draftIds },
-        status: "pending_approval",
-      });
-      if (pending.length === 0) {
-        await notifyAdministrator(
-          chatId,
-          "Daily workflow finished, but no drafts passed fact-check, safety, and quality gates.",
-        );
-      }
-      for (const draft of pending) {
-        await sendDraftForApproval(String(draft._id), chatId);
-      }
-    }
+    await notifyDrafts(draftIds);
 
     workflow.status = "completed";
     workflow.completedAt = new Date();

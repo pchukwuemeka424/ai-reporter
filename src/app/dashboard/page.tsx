@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { apiGet, apiSend } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
+import { ErrorNote, SuccessNote, useAction } from "@/components/ui/feedback";
 
 interface Overview {
   latestWorkflow?: { status?: string; currentStage?: string; error?: string; executionId?: string };
@@ -24,6 +25,7 @@ export default function OverviewPage() {
   });
 
   const data = query.data;
+  const action = useAction();
 
   return (
     <div className="space-y-6">
@@ -33,15 +35,20 @@ export default function OverviewPage() {
           <p className="text-sm text-[#5b6b7c]">Today’s generation status and recent intelligence.</p>
         </div>
         <Button
-          onClick={async () => {
-            await apiSend("/api/jobs", "POST");
-            await query.refetch();
-          }}
+          disabled={action.pending !== null}
+          onClick={() =>
+            action.run("run", async () => {
+              await apiSend("/api/jobs", "POST");
+              await query.refetch();
+              return "Run queued. Drafts appear in Content Studio when it finishes.";
+            })
+          }
         >
           Run workflow now
         </Button>
       </div>
-      {query.error ? <p className="text-sm text-[#8a1c1c]">{(query.error as Error).message}</p> : null}
+      <ErrorNote error={query.error ?? action.error} />
+      <SuccessNote message={action.message} />
       <div className="grid gap-4 md:grid-cols-3">
         <Card>
           <CardTitle>Workflow</CardTitle>

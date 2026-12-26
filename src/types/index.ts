@@ -83,6 +83,9 @@ export interface TopicScoreBreakdown {
 }
 
 export interface EvidenceRecord {
+  /** Short label the model uses to cite this record, e.g. "S1". */
+  ref: string;
+  sourceId?: string;
   sourceUrl: string;
   sourceTitle: string;
   publisher: string;
@@ -91,6 +94,11 @@ export interface EvidenceRecord {
   extractedText: string;
   reliability: SourceReliability;
   claimsSupported: string[];
+}
+
+export interface ConfirmedFact {
+  fact: string;
+  sources: string[];
 }
 
 export interface RetrievedChunk {

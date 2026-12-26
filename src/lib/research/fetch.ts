@@ -8,6 +8,9 @@ import { hashContent } from "@/lib/rag/extract";
 import { cleanText } from "@/lib/rag/chunk";
 
 const MAX_BYTES = 1_500_000;
+/** Feeds that carry full articles are far larger than one page. CISA's is about 3 MB. */
+const MAX_FEED_BYTES = 10_000_000;
+const MAX_FEED_ITEMS = 20;
 const MAX_REDIRECTS = 3;
 const rssParser = new Parser({ timeout: 15_000 });
 
@@ -22,12 +25,17 @@ export interface FetchedDocument {
   contentType: string;
 }
 
-async function readLimited(response: Response): Promise<string> {
-  const buffer = Buffer.from(await response.arrayBuffer());
-  if (buffer.byteLength > MAX_BYTES) {
-    throw new Error("Remote document exceeded size limit");
+async function readLimited(response: Response, limit = MAX_BYTES): Promise<string> {
+  if (!response.body) return "";
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  // Stops downloading as soon as the limit is passed.
+  for await (const chunk of response.body as unknown as AsyncIterable<Uint8Array>) {
+    size += chunk.byteLength;
+    if (size > limit) throw new Error("Remote document exceeded size limit");
+    chunks.push(chunk);
   }
-  return buffer.toString("utf8");
+  return Buffer.concat(chunks).toString("utf8");
 }
 
 export async function safeFetch(url: string, timeoutMs = 15_000): Promise<{ response: Response; finalUrl: string }> {
@@ -84,20 +92,29 @@ export async function fetchJson<T>(url: string, headers: Record<string, string> 
   return (await response.json()) as T;
 }
 
+const ZONE_OFFSETS: Record<string, string> = { CET: "+0100", CEST: "+0200", BST: "+0100" };
+
+/** Some feeds use zone names JavaScript cannot parse, such as "CET". */
+export function parseFeedDate(value: string | undefined): Date | undefined {
+  if (!value) return undefined;
+  const normalised = value.trim().replace(/\b(CEST|CET|BST)$/, (zone) => ZONE_OFFSETS[zone]);
+  const parsed = new Date(normalised);
+  return Number.isNaN(parsed.getTime()) ? undefined : parsed;
+}
+
 export async function fetchRssItems(url: string) {
   const { response, finalUrl } = await safeFetch(url);
-  const xml = await readLimited(response);
+  const xml = await readLimited(response, MAX_FEED_BYTES);
   const feed = await rssParser.parseString(xml);
-  return {
-    finalUrl,
-    items: (feed.items ?? []).slice(0, 20).map((item) => ({
-      title: item.title ?? "Untitled",
-      url: item.link ?? finalUrl,
-      publishedAt: item.isoDate ? new Date(item.isoDate) : undefined,
-      summary: cleanText(item.contentSnippet ?? item.content ?? item.summary ?? ""),
-      publisher: feed.title,
-    })),
-  };
+  const items = (feed.items ?? []).map((item) => ({
+    title: item.title ?? "Untitled",
+    url: item.link?.trim() || finalUrl,
+    publishedAt: parseFeedDate(item.isoDate ?? item.pubDate),
+    summary: cleanText(item.contentSnippet ?? item.content ?? item.summary ?? ""),
+    publisher: feed.title,
+  }));
+  items.sort((a, b) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0));
+  return { finalUrl, items: items.slice(0, MAX_FEED_ITEMS) };
 }
 
 export async function fetchReadableDocument(url: string): Promise<FetchedDocument> {

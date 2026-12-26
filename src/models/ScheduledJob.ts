@@ -14,6 +14,8 @@ const scheduledJobSchema = new Schema(
     },
     retryCount: { type: Number, default: 0 },
     bullJobId: { type: String },
+    /** Topics already drafted by this job, so a retry does not produce extra posts. */
+    topicIds: { type: [{ type: Schema.Types.ObjectId, ref: "Topic" }], default: [] },
     workflowRunId: { type: Schema.Types.ObjectId, ref: "WorkflowRun" },
     error: { type: String },
     startedAt: { type: Date },

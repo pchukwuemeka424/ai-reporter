@@ -5,9 +5,26 @@ import { isDuplicateTopic, scoreTopicCandidate } from "@/lib/topics/scoring";
 import { Topic } from "@/models/Topic";
 import { ContentPillar } from "@/models/ContentPillar";
 import { getSettings } from "@/services/settings/settings.service";
-import { retrieveRelevantChunks } from "@/lib/rag/retrieve";
+import type { TopicScoreBreakdown } from "@/types";
 
-function assignPillar(item: IntelligenceItem, pillars: Array<{ key: string; topics: string[]; name: string }>): string {
+const DAY_MS = 24 * 60 * 60 * 1000;
+const RUNNERS_UP = 8;
+/** How long a topic that failed verification is left alone before it may be tried again. */
+const SKIP_COOLDOWN_DAYS = 7;
+
+interface Pillar {
+  key: string;
+  topics: string[];
+  name: string;
+}
+
+export interface TopicCandidate {
+  item: IntelligenceItem;
+  scores: TopicScoreBreakdown;
+  pillarKey: string;
+}
+
+export function assignPillar(item: Pick<IntelligenceItem, "title" | "summary">, pillars: Pillar[]): string {
   const haystack = `${item.title} ${item.summary}`.toLowerCase();
   for (const pillar of pillars) {
     if (pillar.topics.some((topic) => haystack.includes(topic.toLowerCase().slice(0, 18)))) {
@@ -22,110 +39,112 @@ function assignPillar(item: IntelligenceItem, pillars: Array<{ key: string; topi
   return "ai-everyday-security";
 }
 
-export async function discoverAndSelectTopics(workflowRunId: string) {
+async function enabledPillars(): Promise<Pillar[]> {
+  const pillars = await ContentPillar.find({ enabled: true }).lean();
+  return pillars.length > 0
+    ? pillars.map((pillar) => ({ key: pillar.key, topics: pillar.topics ?? [], name: pillar.name }))
+    : CONTENT_PILLARS.map((pillar) => ({ key: pillar.key, topics: [...pillar.topics], name: pillar.name }));
+}
+
+/** Titles that count as already covered. Topics that were only considered do not. */
+async function usedTitles(repeatDays: number): Promise<string[]> {
+  const used = await Topic.find({
+    status: { $in: ["drafted", "published"] },
+    $or: [
+      { lastPublishedAt: { $gte: new Date(Date.now() - repeatDays * DAY_MS) } },
+      { createdAt: { $gte: new Date(Date.now() - repeatDays * DAY_MS) } },
+    ],
+  })
+    .select("title")
+    .lean();
+  return used.map((topic) => topic.title);
+}
+
+export async function rankTopicCandidates(workflowRunId: string): Promise<TopicCandidate[]> {
   const settings = await getSettings();
   const intelligence = await ingestConfiguredSources(workflowRunId);
   if (intelligence.length === 0) {
     throw new Error("No research sources were successfully retrieved");
   }
 
-  const repeatDays = settings.topicRepeatDays ?? 90;
-  const since = new Date(Date.now() - repeatDays * 24 * 60 * 60 * 1000);
-  const previous = await Topic.find({
-    $or: [{ lastPublishedAt: { $gte: since } }, { createdAt: { $gte: since } }],
+  const covered = await usedTitles(settings.topicRepeatDays ?? 90);
+  const skipped = await Topic.find({
+    status: "skipped",
+    updatedAt: { $gte: new Date(Date.now() - SKIP_COOLDOWN_DAYS * DAY_MS) },
   })
     .select("title")
     .lean();
-  const previousTitles = previous.map((topic) => topic.title);
+  const skippedTitles = new Set(skipped.map((topic) => topic.title));
+  const pillars = await enabledPillars();
 
-  const pillars = await ContentPillar.find({ enabled: true }).lean();
-  const enabledPillars =
-    pillars.length > 0
-      ? pillars.map((pillar) => ({ key: pillar.key, topics: pillar.topics ?? [], name: pillar.name }))
-      : CONTENT_PILLARS.map((pillar) => ({
-          key: pillar.key,
-          topics: [...pillar.topics],
-          name: pillar.name,
-        }));
-
-  const scored = intelligence
-    .filter((item) => item.retrieved && item.summary.trim().length > 40)
-    .filter((item) => !isDuplicateTopic(item.title, previousTitles))
+  return intelligence
+    .filter((item) => item.retrieved && item.sourceId && item.summary.trim().length > 40)
+    .filter((item) => !skippedTitles.has(item.title) && !isDuplicateTopic(item.title, covered))
     .map((item) => ({
       item,
-      scores: scoreTopicCandidate(item, previousTitles),
-      pillarKey: assignPillar(item, enabledPillars),
+      scores: scoreTopicCandidate(item, covered),
+      pillarKey: assignPillar(item, pillars),
     }))
     .sort((a, b) => b.scores.total - a.scores.total);
+}
 
-  if (scored.length === 0) {
-    const evergreen = enabledPillars[new Date().getDate() % enabledPillars.length];
-    const rag = await retrieveRelevantChunks(`${evergreen.name} security guidance`).catch(() => []);
-    const title = `${evergreen.name}: practical controls for current risk`;
-    if (isDuplicateTopic(title, previousTitles, 0.7)) {
-      throw new Error("No original topics available after archive comparison");
-    }
-    const topic = await Topic.create({
-      title,
-      slug: `${slugify(title)}-${Date.now()}`,
-      description: rag[0]?.text.slice(0, 500) || evergreen.topics[0],
-      pillarKey: evergreen.key,
-      kind: "evergreen",
-      status: "selected",
-      originalityScore: 70,
-      scores: {
-        relevance: 70,
-        freshness: 40,
-        significance: 65,
-        audienceInterest: 70,
-        evidence: rag.length ? 75 : 50,
-        originality: 70,
-        total: 64,
-      },
-      sourceUrls: rag.map((chunk) => chunk.sourceUrl).filter((url): url is string => Boolean(url)),
-      researchDate: new Date(),
-      workflowRunId,
-    });
-    return { intelligence, candidates: [], selected: [topic] };
+function topicFields(candidate: TopicCandidate, workflowRunId: string) {
+  const { item, scores, pillarKey } = candidate;
+  return {
+    description: item.summary.slice(0, 800),
+    pillarKey,
+    kind: "breaking",
+    originalityScore: scores.originality,
+    scores,
+    sourceIds: [item.sourceId],
+    sourceUrls: [item.url],
+    cveIds: item.cveIds,
+    keywords: item.cveIds,
+    researchDate: new Date(),
+    workflowRunId,
+  };
+}
+
+/** Reuses the stored runner-up when there is one, so a topic is never listed twice. */
+async function saveCandidate(candidate: TopicCandidate, workflowRunId: string, status: "selected" | "discovered") {
+  return Topic.findOneAndUpdate(
+    { title: candidate.item.title, status: "discovered" },
+    {
+      $set: { ...topicFields(candidate, workflowRunId), status },
+      $setOnInsert: { slug: `${slugify(candidate.item.title)}-${crypto.randomUUID().slice(0, 8)}` },
+    },
+    { upsert: true, returnDocument: "after" },
+  );
+}
+
+export function selectCandidate(candidate: TopicCandidate, workflowRunId: string) {
+  return saveCandidate(candidate, workflowRunId, "selected");
+}
+
+export async function saveRunnersUp(candidates: TopicCandidate[], workflowRunId: string): Promise<void> {
+  for (const candidate of candidates.slice(0, RUNNERS_UP)) {
+    await saveCandidate(candidate, workflowRunId, "discovered");
   }
+}
 
-  const selectedCount = settings.dailyTopicCount ?? 1;
-  const selectedDocs: Array<{ _id: unknown; title: string }> = [];
-  for (const candidate of scored.slice(0, selectedCount)) {
-    const topic = await Topic.create({
-      title: candidate.item.title,
-      slug: `${slugify(candidate.item.title)}-${Date.now()}-${selectedDocs.length}`,
-      description: candidate.item.summary.slice(0, 800),
-      pillarKey: candidate.pillarKey,
-      kind: "breaking",
-      status: "selected",
-      originalityScore: candidate.scores.originality,
-      scores: candidate.scores,
-      sourceUrls: [candidate.item.url],
-      cveIds: candidate.item.cveIds,
-      keywords: candidate.item.cveIds,
-      researchDate: new Date(),
-      workflowRunId,
-    });
-    selectedDocs.push(topic);
+/** Fallback for days when no news item could be used. Evidence comes from the knowledge base. */
+export async function selectEvergreenTopic(workflowRunId: string) {
+  const settings = await getSettings();
+  const pillars = await enabledPillars();
+  const pillar = pillars[new Date().getDate() % pillars.length];
+  const title = `${pillar.name}: practical controls for current risk`;
+  if (isDuplicateTopic(title, await usedTitles(settings.topicRepeatDays ?? 90), 0.7)) {
+    return null;
   }
-
-  for (const candidate of scored.slice(selectedCount, selectedCount + 8)) {
-    await Topic.create({
-      title: candidate.item.title,
-      slug: `${slugify(candidate.item.title)}-${Date.now()}-${candidate.scores.total}`,
-      description: candidate.item.summary.slice(0, 800),
-      pillarKey: candidate.pillarKey,
-      kind: "breaking",
-      status: "discovered",
-      originalityScore: candidate.scores.originality,
-      scores: candidate.scores,
-      sourceUrls: [candidate.item.url],
-      cveIds: candidate.item.cveIds,
-      researchDate: new Date(),
-      workflowRunId,
-    });
-  }
-
-  return { intelligence, candidates: scored, selected: selectedDocs };
+  return Topic.create({
+    title,
+    slug: `${slugify(title)}-${crypto.randomUUID().slice(0, 8)}`,
+    description: pillar.topics[0] ?? pillar.name,
+    pillarKey: pillar.key,
+    kind: "evergreen",
+    status: "selected",
+    originalityScore: 70,
+    researchDate: new Date(),
+    workflowRunId,
+  });
 }

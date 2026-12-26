@@ -5,6 +5,7 @@ import { useQuery } from "@tanstack/react-query";
 import { apiGet, apiSend } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
+import { ErrorNote, LoadingNote, SuccessNote, useAction } from "@/components/ui/feedback";
 
 interface Draft {
   _id: string;
@@ -15,8 +16,10 @@ interface Draft {
   editorialNotes?: string;
   qualityScores?: { total?: number };
   sourceReferences?: Array<{ title: string; url: string; publisher: string }>;
-  topicId?: { title?: string };
+  topicId?: { _id: string; title?: string };
 }
+
+const FAILED = ["fact_check_failed", "safety_failed", "quality_failed"];
 
 export default function StudioPage() {
   const query = useQuery({
@@ -30,17 +33,37 @@ export default function StudioPage() {
     [drafts, selectedId],
   );
   const counterpart = drafts.find(
-    (draft) => draft.topicId && selected?.topicId && draft.platform !== selected.platform && draft._id !== selected._id,
+    (draft) =>
+      draft.topicId?._id !== undefined &&
+      draft.topicId._id === selected?.topicId?._id &&
+      draft.platform !== selected?.platform,
   );
+  const action = useAction();
+  const failed = selected ? FAILED.includes(selected.status) : false;
+  const pendingApproval = selected?.status === "pending_approval";
 
-  async function copy(value: string) {
-    await navigator.clipboard.writeText(value);
+  function decide(name: string, body: Record<string, unknown>, done: string) {
+    if (!selected) return;
+    void action.run(name, async () => {
+      await apiSend(`/api/content/${selected._id}/decision`, "POST", body);
+      await query.refetch();
+      return done;
+    });
+  }
+
+  function copy(value: string) {
+    void action.run("copy", async () => {
+      await navigator.clipboard.writeText(value);
+      return "Copied.";
+    });
   }
 
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold">Content Studio</h1>
-      {query.error ? <p className="text-sm text-[#8a1c1c]">{(query.error as Error).message}</p> : null}
+      <ErrorNote error={query.error ?? action.error} />
+      <SuccessNote message={action.message} />
+      {query.isPending ? <LoadingNote label="Loading drafts…" /> : null}
       <div className="grid gap-4 lg:grid-cols-[280px_1fr]">
         <Card>
           <CardTitle>Drafts</CardTitle>
@@ -55,7 +78,7 @@ export default function StudioPage() {
                 <div className="text-[#5b6b7c]">{draft.status}</div>
               </button>
             ))}
-            {drafts.length === 0 ? <p className="text-sm text-[#5b6b7c]">No drafts yet.</p> : null}
+            {query.isSuccess && drafts.length === 0 ? <p className="text-sm text-[#5b6b7c]">No drafts yet.</p> : null}
           </div>
         </Card>
         {selected ? (
@@ -67,7 +90,12 @@ export default function StudioPage() {
               <p className="mt-2 text-sm text-[#5b6b7c]">
                 Score {selected.qualityScores?.total ?? "n/a"} · {selected.topicId?.title}
               </p>
-              <pre className="mt-4 whitespace-pre-wrap text-sm leading-6">{selected.fullContent}</pre>
+              {failed ? (
+                <p className="mt-3 rounded-md border border-[#ead9a8] bg-[#fdf9ec] px-3 py-2 text-sm text-[#6b5310]">
+                  This draft did not pass its checks, so it cannot be approved yet. {selected.editorialNotes}
+                </p>
+              ) : null}
+              <pre className="mt-4 whitespace-pre-wrap font-sans text-sm leading-6">{selected.fullContent}</pre>
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button variant="secondary" onClick={() => copy(selected.fullContent)}>
                   Copy full post
@@ -83,53 +111,52 @@ export default function StudioPage() {
                 >
                   Copy sources
                 </Button>
-                <Button
-                  onClick={async () => {
-                    await apiSend(`/api/content/${selected._id}/decision`, "POST", { decision: "approve" });
-                    await query.refetch();
-                  }}
-                >
-                  Approve
-                </Button>
-                <Button
-                  variant="danger"
-                  onClick={async () => {
-                    await apiSend(`/api/content/${selected._id}/decision`, "POST", { decision: "reject" });
-                    await query.refetch();
-                  }}
-                >
-                  Reject
-                </Button>
-                <Button
-                  variant="secondary"
-                  onClick={async () => {
-                    const notes = window.prompt("Revision instructions");
-                    if (!notes) return;
-                    await apiSend(`/api/content/${selected._id}/decision`, "POST", { decision: "edit", notes });
-                    await query.refetch();
-                  }}
-                >
-                  Edit
-                </Button>
-                <Button
-                  variant="secondary"
-                  onClick={async () => {
-                    await apiSend(`/api/content/${selected._id}/decision`, "POST", { decision: "regenerate" });
-                    await query.refetch();
-                  }}
-                >
-                  Regenerate
-                </Button>
-                {selected.status === "approved" || selected.status === "manually_published" ? (
+                {pendingApproval ? (
                   <Button
-                    onClick={async () => {
-                      await apiSend(`/api/content/${selected._id}/decision`, "POST", {
-                        decision: "publish",
-                        platform: selected.platform,
-                        publishedAt: new Date().toISOString(),
-                      });
-                      await query.refetch();
-                    }}
+                    disabled={action.pending !== null}
+                    onClick={() => decide("approve", { decision: "approve" }, "Approved.")}
+                  >
+                    {action.pending === "approve" ? "Approving…" : "Approve"}
+                  </Button>
+                ) : null}
+                {pendingApproval || failed ? (
+                  <>
+                    <Button
+                      variant="danger"
+                      disabled={action.pending !== null}
+                      onClick={() => decide("reject", { decision: "reject" }, "Rejected.")}
+                    >
+                      Reject
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={action.pending !== null}
+                      onClick={() => {
+                        const notes = window.prompt("What should change?");
+                        if (notes) decide("edit", { decision: "edit", notes }, "New version created.");
+                      }}
+                    >
+                      {action.pending === "edit" ? "Rewriting…" : "Edit"}
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={action.pending !== null}
+                      onClick={() => decide("regenerate", { decision: "regenerate" }, "New version created.")}
+                    >
+                      {action.pending === "regenerate" ? "Regenerating…" : "Regenerate"}
+                    </Button>
+                  </>
+                ) : null}
+                {selected.status === "approved" ? (
+                  <Button
+                    disabled={action.pending !== null}
+                    onClick={() =>
+                      decide(
+                        "publish",
+                        { decision: "publish", platform: selected.platform, publishedAt: new Date().toISOString() },
+                        "Marked as published.",
+                      )
+                    }
                   >
                     Mark manually published
                   </Button>
@@ -139,7 +166,7 @@ export default function StudioPage() {
             {counterpart ? (
               <Card>
                 <CardTitle>Side-by-side comparison · {counterpart.platform}</CardTitle>
-                <pre className="mt-3 whitespace-pre-wrap text-sm leading-6">{counterpart.fullContent}</pre>
+                <pre className="mt-3 whitespace-pre-wrap font-sans text-sm leading-6">{counterpart.fullContent}</pre>
               </Card>
             ) : null}
           </div>

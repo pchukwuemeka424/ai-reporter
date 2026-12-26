@@ -4,7 +4,7 @@ import { runLinkedInWriter } from "@/agents/writers/linkedin";
 import { runFactCheckAgent } from "@/agents/fact-checker/agent";
 import { runSafetyAgent } from "@/agents/safety/agent";
 import { runQualityAgent } from "@/agents/quality/agent";
-import { canSubmitForApproval } from "@/lib/content/quality";
+import { canSubmitForApproval, validatePublicationStructure } from "@/lib/content/quality";
 import { getSettings } from "@/services/settings/settings.service";
 import type { Platform, QualityScores } from "@/types";
 
@@ -17,6 +17,7 @@ const RevisionState = Annotation.Root({
   angle: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
   question: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
   sources: Annotation<string[]>({ reducer: (_, next) => next, default: () => [] }),
+  sourceUrls: Annotation<string[]>({ reducer: (_, next) => next, default: () => [] }),
   evidenceText: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
   instructions: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
   content: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
@@ -37,6 +38,7 @@ export async function runRevisionGraph(input: {
   angle: string;
   question: string;
   sources: string[];
+  sourceUrls: string[];
   evidenceText: string;
   instructions: string;
 }) {
@@ -78,13 +80,15 @@ export async function runRevisionGraph(input: {
         safetyPassed: safety.passed,
       });
       const settings = await getSettings();
+      const structure = validatePublicationStructure(state.platform, state.content, state.sourceUrls);
+      const factCheckPassed = fact.passed && structure.length === 0;
       return {
-        factCheckPassed: fact.passed,
+        factCheckPassed,
         safetyPassed: safety.passed,
         quality,
-        notes: [fact.correctedNotes, safety.issues.join("; "), quality.notes].filter(Boolean).join(" | "),
+        notes: [fact.correctedNotes, safety.issues.join("; "), quality.notes, structure.join("; ")].filter(Boolean).join(" | "),
         ready: canSubmitForApproval({
-          factCheckPassed: fact.passed,
+          factCheckPassed,
           safetyPassed: safety.passed,
           qualityTotal: quality.total,
           minimumScore: settings.qualityMinimumScore ?? 80,

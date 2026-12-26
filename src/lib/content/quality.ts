@@ -26,7 +26,20 @@ const REQUIRED_MARKERS = {
   linkedin: ["?"],
 };
 
-export function validatePublicationStructure(platform: "facebook" | "linkedin", content: string): string[] {
+const normaliseUrl = (url: string) => url.replace(/[).,;:!?\]"'*]+$/, "").replace(/\/$/, "").toLowerCase();
+
+/** Links in a post that are not among its verified sources. */
+export function findUnknownLinks(content: string, allowedUrls: string[]): string[] {
+  const allowed = new Set(allowedUrls.map(normaliseUrl));
+  const links = (content.match(/https?:\/\/\S+/gi) ?? []).map(normaliseUrl);
+  return [...new Set(links)].filter((link) => !allowed.has(link));
+}
+
+export function validatePublicationStructure(
+  platform: "facebook" | "linkedin",
+  content: string,
+  allowedUrls?: string[],
+): string[] {
   const issues: string[] = [];
   if (content.trim().length < 280) issues.push("Post is too short");
   if (content.trim().length > 5000) issues.push("Post is too long");
@@ -36,6 +49,10 @@ export function validatePublicationStructure(platform: "facebook" | "linkedin", 
   }
   if (/\b(in today's digital landscape|delve into|as an ai)\b/i.test(content)) {
     issues.push("Generic AI phrasing detected");
+  }
+  if (allowedUrls) {
+    const unknown = findUnknownLinks(content, allowedUrls);
+    if (unknown.length) issues.push(`Links that are not verified sources: ${unknown.join(", ")}`);
   }
   return issues;
 }

@@ -1,4 +1,5 @@
-import { CONTENT_PILLARS, DEFAULT_ROLE_MODELS, RESEARCH_SOURCES } from "@/config/defaults";
+import { z } from "zod";
+import { CONTENT_PILLARS, DEFAULT_ROLE_MODELS, RESEARCH_SOURCES, RETIRED_SOURCE_KEYS } from "@/config/defaults";
 import { getEnv } from "@/config/env";
 import { connectDatabase } from "@/lib/database/connection";
 import { decryptSecret, encryptSecret, maskSecret } from "@/lib/security/encryption";
@@ -53,18 +54,28 @@ export async function ensureDefaults(): Promise<void> {
     );
   }
 
+  // Addresses follow the code so a corrected feed reaches existing installs. On/off stays the user's choice.
   for (const source of RESEARCH_SOURCES) {
+    const { enabled, ...details } = source;
     await ResearchSourceRegistry.updateOne(
       { key: source.key },
-      { $setOnInsert: { ...source } },
+      { $set: details, $setOnInsert: { enabled } },
       { upsert: true },
     );
   }
+  await ResearchSourceRegistry.updateMany(
+    { key: { $in: RETIRED_SOURCE_KEYS } },
+    { $set: { enabled: false, lastError: "This feed was retired by its publisher" } },
+  );
 }
 
 export async function getSettings() {
-  await ensureDefaults();
-  const settings = await SystemSettings.findOne({ key: "default" }).lean();
+  await connectDatabase();
+  let settings = await SystemSettings.findOne({ key: "default" }).lean();
+  if (!settings) {
+    await ensureDefaults();
+    settings = await SystemSettings.findOne({ key: "default" }).lean();
+  }
   if (!settings) {
     throw new Error("System settings are not initialised");
   }
@@ -87,21 +98,75 @@ export async function getPublicSettings() {
   };
 }
 
-export async function updateSettings(patch: Record<string, unknown>) {
-  await ensureDefaults();
-  const update: Record<string, unknown> = { ...patch };
-  const secrets = patch.secrets as Record<string, string> | undefined;
-  if (secrets) {
-    const encryptedSecrets: Record<string, string> = {};
-    for (const [key, value] of Object.entries(secrets)) {
-      if (value && value.trim()) {
-        encryptedSecrets[key] = encryptSecret(value.trim());
-      }
-    }
-    update.encryptedSecrets = encryptedSecrets;
-    delete update.secrets;
+const model = z.string().trim().max(120);
+const secret = z.string().trim().max(500);
+
+function isTimezone(value: string): boolean {
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value });
+    return true;
+  } catch {
+    return false;
   }
-  return SystemSettings.findOneAndUpdate({ key: "default" }, { $set: update }, { new: true }).lean();
+}
+
+export const timezoneSchema = z.string().trim().refine(isTimezone, "Unknown timezone");
+
+export const settingsPatchSchema = z
+  .object({
+    timezone: timezoneSchema,
+    dailyTopicCount: z.number().int().min(1).max(5),
+    topicRepeatDays: z.number().int().min(1).max(365),
+    qualityMinimumScore: z.number().min(0).max(100),
+    maxRevisionAttempts: z.number().int().min(1).max(6),
+    llm: z
+      .object({
+        defaultProvider: z.enum(["openrouter", "openai", "anthropic", "ollama"]),
+        researchModel: model,
+        analysisModel: model,
+        writingModel: model,
+        factCheckingModel: model,
+        editorialModel: model,
+        fallbackModel: model,
+      })
+      .partial()
+      .strict(),
+    secrets: z
+      .object({
+        openrouterApiKey: secret,
+        openaiApiKey: secret,
+        anthropicApiKey: secret,
+        telegramBotToken: secret,
+      })
+      .partial()
+      .strict(),
+  })
+  .partial()
+  .strict();
+
+export type SettingsPatch = z.infer<typeof settingsPatchSchema>;
+
+/**
+ * Updates only the fields that were sent. Nested groups are written one field at
+ * a time, and a blank model or key means "leave it as it is".
+ */
+export async function updateSettings(patch: SettingsPatch) {
+  await ensureDefaults();
+  const { llm = {}, secrets = {}, ...rest } = patch;
+  const update: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(rest)) {
+    if (value !== undefined) update[key] = value;
+  }
+  for (const [key, value] of Object.entries(llm)) {
+    if (value) update[`llm.${key}`] = value;
+  }
+  for (const [key, value] of Object.entries(secrets)) {
+    if (value) update[`encryptedSecrets.${key}`] = encryptSecret(value);
+  }
+  if (Object.keys(update).length > 0) {
+    await SystemSettings.updateOne({ key: "default" }, { $set: update }, { runValidators: true });
+  }
+  return getPublicSettings();
 }
 
 export async function resolveProviderSecret(

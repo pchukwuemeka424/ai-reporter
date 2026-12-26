@@ -19,7 +19,7 @@ export async function runLinkedInWriter(input: {
     role: "writing",
     workflowRunId: input.workflowRunId,
     task: `Write LinkedIn post: ${input.topicTitle}`,
-    system: `${SAFETY_SYSTEM_RULES} Write an independently composed professional LinkedIn post. Do not copy a Facebook post. Include a professional hook, scenario, technical explanation, business implications, recommendations, discussion question, hashtags, and references.`,
+    system: `${SAFETY_SYSTEM_RULES} State only the supplied facts and link only to URLs listed under SOURCES. Write an independently composed professional LinkedIn post. Do not copy a Facebook post. Include a professional hook, scenario, technical explanation, business implications, recommendations, discussion question, hashtags, and references.`,
     user: [
       `Topic: ${input.topicTitle}`,
       `Tone: ${settings.writingTone}`,

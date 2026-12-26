@@ -139,6 +139,9 @@ export const CONTENT_PILLARS = [
   },
 ] as const;
 
+/** Feeds that no longer exist. Saved copies are switched off by ensureDefaults. */
+export const RETIRED_SOURCE_KEYS = ["enisa-rss"];
+
 export const RESEARCH_SOURCES = [
   {
     key: "nvd-cve",
@@ -168,11 +171,11 @@ export const RESEARCH_SOURCES = [
     enabled: true,
   },
   {
-    key: "enisa-rss",
-    name: "ENISA News",
-    publisher: "ENISA",
+    key: "cert-eu-advisories",
+    name: "CERT-EU Security Advisories",
+    publisher: "CERT-EU",
     type: "rss",
-    url: "https://www.enisa.europa.eu/news/enisa-news/RSS",
+    url: "https://cert.europa.eu/publications/security-advisories-rss",
     reliability: "official",
     enabled: true,
   },
@@ -190,7 +193,7 @@ export const RESEARCH_SOURCES = [
     name: "Google Security Blog",
     publisher: "Google",
     type: "rss",
-    url: "https://security.googleblog.com/feeds/posts/default",
+    url: "https://blog.google/security/rss/",
     reliability: "official",
     enabled: true,
   },

@@ -1,12 +1,11 @@
 import { auth } from "@/lib/auth/auth";
+import { UserError } from "@/lib/errors";
 import type { SessionUser, UserRole } from "@/types";
 
-export class AuthError extends Error {
-  status: number;
-
+export class AuthError extends UserError {
   constructor(message: string, status = 401) {
-    super(message);
-    this.status = status;
+    super(message, status);
+    this.name = "AuthError";
   }
 }
 

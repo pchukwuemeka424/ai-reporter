@@ -1,3 +1,4 @@
+import { UserError } from "@/lib/errors";
 import { connectDatabase } from "@/lib/database/connection";
 import { canApplyDecision, nextStatusForDecision } from "@/lib/approvals/validation";
 import { ContentApproval } from "@/models/ContentApproval";
@@ -20,25 +21,25 @@ export async function applyApprovalDecision(input: {
   if (input.nonce) {
     const nonce = await TelegramNonce.findOne({ nonce: input.nonce, draftId: input.draftId });
     if (!nonce || nonce.usedAt || nonce.expiresAt.getTime() < Date.now()) {
-      throw new Error("Approval callback is invalid or has already been used");
+      throw new UserError("Approval callback is invalid or has already been used");
     }
     if (input.telegramUserId && nonce.telegramUserId !== input.telegramUserId) {
-      throw new Error("Callback ownership validation failed");
+      throw new UserError("Callback ownership validation failed");
     }
     nonce.usedAt = new Date();
     await nonce.save();
   }
 
   const draft = await ContentDraft.findById(input.draftId);
-  if (!draft) throw new Error("Draft not found");
+  if (!draft) throw new UserError("Draft not found", 404);
 
   if (!canApplyDecision(draft.status as DraftStatus, input.decision)) {
-    throw new Error(`Cannot ${input.decision} a draft in status ${draft.status}`);
+    throw new UserError(`This draft is "${draft.status.replaceAll("_", " ")}", so it cannot be changed with "${input.decision}"`);
   }
 
   if (input.decision === "approve") {
     if (!draft.factCheckPassed || !draft.safetyPassed) {
-      throw new Error("Unverified drafts cannot be approved");
+      throw new UserError("Unverified drafts cannot be approved");
     }
   }
 
@@ -112,9 +113,9 @@ export async function markManuallyPublished(input: {
 }) {
   await connectDatabase();
   const draft = await ContentDraft.findById(input.draftId);
-  if (!draft) throw new Error("Draft not found");
+  if (!draft) throw new UserError("Draft not found", 404);
   if (draft.status !== "approved" && draft.status !== "manually_published") {
-    throw new Error("Only approved content can be marked as manually published");
+    throw new UserError("Only approved content can be marked as manually published");
   }
   draft.status = "manually_published";
   draft.publishedAt = input.publishedAt;

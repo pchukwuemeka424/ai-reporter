@@ -18,7 +18,6 @@ const DailyState = Annotation.Root({
   topicTitle: Annotation<string>,
   topicDescription: Annotation<string>,
   pillarKey: Annotation<string>,
-  sourceUrls: Annotation<string[]>({ reducer: (_, next) => next, default: () => [] }),
   evidence: Annotation<EvidenceRecord[]>({ reducer: (_, next) => next, default: () => [] }),
   researchSummary: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
   verified: Annotation<boolean>({ reducer: (_, next) => next, default: () => false }),
@@ -51,10 +50,9 @@ async function researchNode(state: DailyGraphState) {
     workflowRunId: state.workflowRunId,
     topicTitle: state.topicTitle,
     topicDescription: state.topicDescription,
-    sourceUrls: state.sourceUrls,
+    evidence: state.evidence,
   });
   return {
-    evidence: research.evidence,
     researchSummary: research.summary,
   };
 }
@@ -75,6 +73,8 @@ async function verifyNode(state: DailyGraphState) {
   return {
     verified: true,
     confirmedFacts: verification.confirmedFacts,
+    // From here on, only sources that support a confirmed fact exist.
+    evidence: verification.citedEvidence,
   };
 }
 
@@ -187,8 +187,9 @@ async function reviewNode(state: DailyGraphState) {
     }),
   ]);
 
-  const fbStructure = validatePublicationStructure("facebook", state.facebookContent);
-  const liStructure = validatePublicationStructure("linkedin", state.linkedinContent);
+  const urls = state.evidence.map((item) => item.sourceUrl);
+  const fbStructure = validatePublicationStructure("facebook", state.facebookContent, urls);
+  const liStructure = validatePublicationStructure("linkedin", state.linkedinContent, urls);
 
   return {
     facebookFactCheck: fbFact.passed && fbStructure.length === 0,
@@ -295,7 +296,7 @@ export async function runDailyContentGraph(input: {
   topicTitle: string;
   topicDescription: string;
   pillarKey: string;
-  sourceUrls: string[];
+  evidence: EvidenceRecord[];
 }) {
   const graph = buildDailyContentGraph();
   return graph.invoke({
@@ -304,6 +305,6 @@ export async function runDailyContentGraph(input: {
     topicTitle: input.topicTitle,
     topicDescription: input.topicDescription,
     pillarKey: input.pillarKey,
-    sourceUrls: input.sourceUrls,
+    evidence: input.evidence,
   });
 }

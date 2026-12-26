@@ -2,6 +2,9 @@ import { connectDatabase } from "@/lib/database/connection";
 import { ContentDraft } from "@/models/ContentDraft";
 import { Topic } from "@/models/Topic";
 import { ResearchSource } from "@/models/ResearchSource";
+import { TopicRejectedError, UserError } from "@/lib/errors";
+import { retrieveRelevantChunks } from "@/lib/rag/retrieve";
+import { evidenceFromChunks, loadTopicEvidence } from "@/services/topics/evidence.service";
 import { runDailyContentGraph } from "@/workflows/daily-content/graph";
 import { runRevisionGraph } from "@/workflows/content-revision/graph";
 import { EditorialFeedback } from "@/models/EditorialFeedback";
@@ -15,10 +18,28 @@ function draftStatus(ready: boolean, fact: boolean, safety: boolean) {
   return "pending_approval" as const;
 }
 
+async function skipTopic(
+  topic: { status: string; skipReason?: string | null; save: () => Promise<unknown> },
+  reason: string,
+): Promise<never> {
+  topic.status = "skipped";
+  topic.skipReason = reason;
+  await topic.save();
+  throw new TopicRejectedError(reason);
+}
+
 export async function generateDraftsForTopic(topicId: string, workflowRunId: string) {
   await connectDatabase();
   const topic = await Topic.findById(topicId);
   if (!topic) throw new Error("Topic not found");
+
+  const evidence =
+    topic.kind === "evergreen"
+      ? evidenceFromChunks(await retrieveRelevantChunks(topic.title))
+      : await loadTopicEvidence(topic);
+  if (evidence.length === 0) {
+    await skipTopic(topic, "No usable source text was found for this topic");
+  }
 
   const result = (await runDailyContentGraph({
     workflowRunId,
@@ -26,13 +47,11 @@ export async function generateDraftsForTopic(topicId: string, workflowRunId: str
     topicTitle: topic.title,
     topicDescription: topic.description,
     pillarKey: topic.pillarKey,
-    sourceUrls: topic.sourceUrls ?? [],
+    evidence,
   })) as DailyGraphState;
 
   if (!result.verified) {
-    topic.status = "skipped";
-    await topic.save();
-    throw new Error(result.failureReason || "Topic verification failed");
+    await skipTopic(topic, result.failureReason || "Topic verification failed");
   }
 
   const sourceReferences = result.evidence.map((item) => ({
@@ -57,7 +76,7 @@ export async function generateDraftsForTopic(topicId: string, workflowRunId: str
         researchDate: new Date(),
       },
     },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: "after" },
   );
 
   const linkedin = await ContentDraft.findOneAndUpdate(
@@ -76,16 +95,22 @@ export async function generateDraftsForTopic(topicId: string, workflowRunId: str
         researchDate: new Date(),
       },
     },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: "after" },
   );
 
-  topic.status = "drafted";
+  const citedIds = result.evidence.flatMap((item) => (item.sourceId ? [item.sourceId] : []));
+  topic.set({
+    status: "drafted",
+    confirmedFacts: result.confirmedFacts,
+    analysis: result.analysisText,
+    angle: result.angle,
+    discussionQuestion: result.discussionQuestion,
+    sourceUrls: result.evidence.map((item) => item.sourceUrl),
+    ...(citedIds.length ? { sourceIds: citedIds } : {}),
+  });
   await topic.save();
 
-  await ResearchSource.updateMany(
-    { url: { $in: topic.sourceUrls ?? [] } },
-    { $set: { topicId: topic._id, verificationStatus: "verified" } },
-  );
+  await ResearchSource.updateMany({ _id: { $in: citedIds } }, { $set: { verificationStatus: "verified" } });
 
   return { topic, facebook, linkedin, graph: result };
 }
@@ -99,7 +124,7 @@ export async function reviseDraft(options: {
 }) {
   await connectDatabase();
   const draft = await ContentDraft.findById(options.draftId);
-  if (!draft) throw new Error("Draft not found");
+  if (!draft) throw new UserError("Draft not found", 404);
   const topic = await Topic.findById(draft.topicId);
   if (!topic) throw new Error("Topic not found");
 
@@ -112,21 +137,38 @@ export async function reviseDraft(options: {
     status: "processing",
   });
 
-  const evidence = await ResearchSource.find({ topicId: topic._id }).lean();
+  const evidence =
+    topic.kind === "evergreen"
+      ? evidenceFromChunks(await retrieveRelevantChunks(topic.title))
+      : await loadTopicEvidence({ sourceIds: topic.sourceIds });
+  const facts = topic.confirmedFacts?.length ? topic.confirmedFacts : [topic.description];
+  const references = (draft.sourceReferences ?? []) as Array<{ title?: string; url?: string }>;
   const revised = await runRevisionGraph({
     workflowRunId: options.workflowRunId,
     platform: draft.platform as Platform,
     topicTitle: topic.title,
-    facts: [topic.description],
-    analysis: draft.editorialNotes || topic.description,
-    angle: topic.title,
-    question: "What control will you review first?",
-    sources: (draft.sourceReferences ?? []).map((item: { title?: string; url?: string }) => `${item.title} — ${item.url}`),
-    evidenceText: evidence.map((item: { extractedContent?: string }) => item.extractedContent).join("\n\n") || topic.description,
-    instructions: options.instructions,
+    facts,
+    analysis: topic.analysis || topic.description,
+    angle: topic.angle || topic.title,
+    question: topic.discussionQuestion || "What control will you review first?",
+    sources: references.map((item) => `${item.title} — ${item.url}`),
+    sourceUrls: references.flatMap((item) => (item.url ? [item.url] : [])),
+    evidenceText: evidence.map((item) => item.extractedText).join("\n\n") || facts.join("\n"),
+    instructions: [
+      options.instructions,
+      "Previous version to improve:",
+      draft.fullContent,
+      draft.editorialNotes ? `Reviewer notes on it: ${draft.editorialNotes}` : "",
+    ]
+      .filter(Boolean)
+      .join("\n\n"),
   });
 
-  const nextRevision = (draft.revisionNumber ?? 1) + 1;
+  const latest = await ContentDraft.findOne({ topicId: topic._id, platform: draft.platform })
+    .sort({ revisionNumber: -1 })
+    .select("revisionNumber")
+    .lean<{ revisionNumber?: number }>();
+  const nextRevision = (latest?.revisionNumber ?? 1) + 1;
   const created = await ContentDraft.create({
     topicId: topic._id,
     workflowRunId: options.workflowRunId,
@@ -136,7 +178,7 @@ export async function reviseDraft(options: {
     sourceReferences: draft.sourceReferences,
     qualityScores: revised.quality,
     revisionNumber: nextRevision,
-    status: revised.ready ? "pending_approval" : revised.factCheckPassed ? (revised.safetyPassed ? "quality_failed" : "safety_failed") : "fact_check_failed",
+    status: draftStatus(revised.ready, revised.factCheckPassed, revised.safetyPassed),
     factCheckPassed: revised.factCheckPassed,
     safetyPassed: revised.safetyPassed,
     editorialNotes: revised.notes,
