@@ -5,6 +5,7 @@ import { computeQualityTotal } from "@/lib/content/quality";
 import type { QualityScores } from "@/types";
 
 export async function runQualityAgent(input: {
+  clientId: string;
   workflowRunId: string;
   platform: "facebook" | "linkedin";
   content: string;
@@ -14,6 +15,7 @@ export async function runQualityAgent(input: {
   const result = await runTrackedAgent({
     agentName: "editorial-quality",
     role: "editorial",
+    clientId: input.clientId,
     workflowRunId: input.workflowRunId,
     task: `Score ${input.platform} draft`,
     system: `${SAFETY_SYSTEM_RULES} Score the draft from 0 to 100 on each criterion. Do not inflate scores to force approval.`,

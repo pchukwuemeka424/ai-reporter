@@ -3,16 +3,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { apiGet } from "@/lib/api/client";
 import { Card, CardTitle } from "@/components/ui/card";
+import { useClient, withClientId } from "@/components/dashboard/client-context";
 
 export default function CalendarPage() {
+  const { clientId } = useClient();
   const query = useQuery({
-    queryKey: ["calendar"],
+    queryKey: ["calendar", clientId],
+    enabled: Boolean(clientId),
     queryFn: () =>
       apiGet<{
         topics: Array<{ title: string; researchDate: string; kind: string; status: string }>;
         drafts: Array<{ platform: string; status: string; fullContent: string }>;
         distribution: Array<{ name: string; count: number }>;
-      }>("/api/calendar"),
+      }>(withClientId("/api/calendar", clientId)),
   });
 
   return (

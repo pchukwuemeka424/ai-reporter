@@ -4,8 +4,9 @@ import { loadEnv, getEnv, hasTelegramConfig } from "../src/config/env";
 import { connectDatabase } from "../src/lib/database/connection";
 import { getRedis } from "../src/lib/redis/client";
 import { QUEUE_NAMES, getDeadLetterQueue } from "../src/lib/queue/queues";
+import { syncClientSchedules } from "../src/lib/queue/schedules";
 import { logger } from "../src/lib/logging/logger";
-import { runDailyWorkflow } from "../src/workflows/daily-content/run";
+import { enqueueDailyWorkflow, runDailyWorkflow } from "../src/workflows/daily-content/run";
 import { pollTelegramUpdates } from "../src/lib/telegram/bot";
 import { ensureDefaults } from "../src/services/settings/settings.service";
 
@@ -13,19 +14,21 @@ async function main() {
   loadEnv();
   await connectDatabase();
   await ensureDefaults();
+  await syncClientSchedules();
   const connection = getRedis();
   const env = getEnv();
 
   const dailyWorker = new Worker(
     QUEUE_NAMES.daily,
     async (job) => {
-      await runDailyWorkflow(String(job.data.jobId));
+      if (job.data.jobId) {
+        await runDailyWorkflow(String(job.data.jobId));
+        return;
+      }
+      const queued = await enqueueDailyWorkflow({ clientId: String(job.data.clientId), triggeredBy: "schedule" });
+      if (!queued.duplicate) await runDailyWorkflow(String(queued.job._id));
     },
-    {
-      connection,
-      concurrency: 1,
-      lockDuration: env.WORKFLOW_TIMEOUT_MS,
-    },
+    { connection, concurrency: 3, lockDuration: env.WORKFLOW_TIMEOUT_MS },
   );
 
   dailyWorker.on("failed", async (job, error) => {

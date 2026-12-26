@@ -6,10 +6,15 @@ import { apiGet, apiSend } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardTitle } from "@/components/ui/card";
+import { ErrorNote, useAction } from "@/components/ui/feedback";
+import { useClient, withClientId } from "@/components/dashboard/client-context";
 
 export default function AnalyticsPage() {
+  const { clientId } = useClient();
+  const action = useAction();
   const query = useQuery({
-    queryKey: ["analytics"],
+    queryKey: ["analytics", clientId],
+    enabled: Boolean(clientId),
     queryFn: () =>
       apiGet<{
         items: Array<{
@@ -20,17 +25,19 @@ export default function AnalyticsPage() {
           impressions: number;
           engagementRate: number;
         }>;
-      }>("/api/analytics"),
+      }>(withClientId("/api/analytics", clientId)),
   });
   const drafts = useQuery({
-    queryKey: ["published-drafts"],
-    queryFn: () => apiGet<{ items: Array<{ _id: string; platform: string; status: string }> }>("/api/content?limit=50"),
+    queryKey: ["published-drafts", clientId],
+    enabled: Boolean(clientId),
+    queryFn: () => apiGet<{ items: Array<{ _id: string; platform: string; status: string }> }>(withClientId("/api/content?limit=50", clientId)),
   });
 
-  async function onSubmit(event: FormEvent<HTMLFormElement>) {
+  function onSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    await apiSend("/api/analytics", "POST", {
+    void action.run("save", async () => {
+    await apiSend(withClientId("/api/analytics", clientId), "POST", {
       draftId: String(form.get("draftId")),
       platform: String(form.get("platform")),
       publishedAt: String(form.get("publishedAt")),
@@ -41,6 +48,8 @@ export default function AnalyticsPage() {
       reach: Number(form.get("reach") || 0),
     });
     await query.refetch();
+    return "Metrics saved.";
+    });
   }
 
   const facebook = (query.data?.items ?? []).filter((item) => item.platform === "facebook");
@@ -49,6 +58,7 @@ export default function AnalyticsPage() {
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold">Analytics</h1>
+      <ErrorNote error={query.error ?? action.error} />
       <Card>
         <CardTitle>Record manually published metrics</CardTitle>
         <form className="mt-3 grid gap-3 md:grid-cols-3" onSubmit={onSubmit}>

@@ -2,6 +2,7 @@ import { Schema, model, models, type InferSchemaType } from "mongoose";
 
 const contentAnalyticsSchema = new Schema(
   {
+    clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
     draftId: { type: Schema.Types.ObjectId, ref: "ContentDraft", required: true, index: true },
     platform: { type: String, enum: ["facebook", "linkedin"], required: true, index: true },
     publishedAt: { type: Date, required: true },

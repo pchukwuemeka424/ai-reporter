@@ -1,16 +1,15 @@
-import { withAuth } from "@/lib/api/guarded";
+import { withClient } from "@/lib/api/guarded";
 import { jsonOk } from "@/lib/api/http";
-import { connectDatabase } from "@/lib/database/connection";
 import { Topic } from "@/models/Topic";
 import { ContentDraft } from "@/models/ContentDraft";
 import { ContentPillar } from "@/models/ContentPillar";
 
 export async function GET(request: Request) {
-  return withAuth(request, async () => {
-    await connectDatabase();
+  return withClient(request, async (_user, client) => {
+    const clientId = String(client._id);
     const [topics, drafts, pillars] = await Promise.all([
-      Topic.find().sort({ researchDate: -1 }).limit(60).lean(),
-      ContentDraft.find({ status: { $in: ["approved", "manually_published", "pending_approval"] } })
+      Topic.find({ clientId }).sort({ researchDate: -1 }).limit(60).lean(),
+      ContentDraft.find({ clientId, status: { $in: ["approved", "manually_published", "pending_approval"] } })
         .sort({ createdAt: -1 })
         .limit(60)
         .lean(),

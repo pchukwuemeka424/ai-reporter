@@ -1,14 +1,15 @@
 import { Annotation, END, START, StateGraph } from "@langchain/langgraph";
-import { runFacebookWriter } from "@/agents/writers/facebook";
-import { runLinkedInWriter } from "@/agents/writers/linkedin";
+import { runWriter } from "@/agents/writers/writer";
 import { runFactCheckAgent } from "@/agents/fact-checker/agent";
 import { runSafetyAgent } from "@/agents/safety/agent";
 import { runQualityAgent } from "@/agents/quality/agent";
 import { canSubmitForApproval, validatePublicationStructure } from "@/lib/content/quality";
-import { getSettings } from "@/services/settings/settings.service";
-import type { Platform, QualityScores } from "@/types";
+import { POST_LENGTH_LIMITS } from "@/lib/clients/profile";
+import type { ClientProfile, Platform, QualityScores } from "@/types";
 
 const RevisionState = Annotation.Root({
+  clientId: Annotation<string>,
+  profile: Annotation<ClientProfile>,
   workflowRunId: Annotation<string>,
   platform: Annotation<Platform>,
   topicTitle: Annotation<string>,
@@ -30,6 +31,8 @@ const RevisionState = Annotation.Root({
 });
 
 export async function runRevisionGraph(input: {
+  clientId: string;
+  profile: ClientProfile;
   workflowRunId: string;
   platform: Platform;
   topicTitle: string;
@@ -44,9 +47,11 @@ export async function runRevisionGraph(input: {
 }) {
   const graph = new StateGraph(RevisionState)
     .addNode("rewrite", async (state) => {
-      const writer = state.platform === "facebook" ? runFacebookWriter : runLinkedInWriter;
-      const draft = await writer({
+      const draft = await runWriter({
+        clientId: state.clientId,
         workflowRunId: state.workflowRunId,
+        platform: state.platform,
+        profile: state.profile,
         topicTitle: state.topicTitle,
         facts: state.facts,
         analysis: state.analysis,
@@ -60,6 +65,7 @@ export async function runRevisionGraph(input: {
     .addNode("review", async (state) => {
       const [fact, safety] = await Promise.all([
         runFactCheckAgent({
+          clientId: state.clientId,
           workflowRunId: state.workflowRunId,
           platform: state.platform,
           content: state.content,
@@ -67,20 +73,26 @@ export async function runRevisionGraph(input: {
           evidenceText: state.evidenceText,
         }),
         runSafetyAgent({
+          clientId: state.clientId,
           workflowRunId: state.workflowRunId,
           platform: state.platform,
           content: state.content,
         }),
       ]);
       const quality = await runQualityAgent({
+        clientId: state.clientId,
         workflowRunId: state.workflowRunId,
         platform: state.platform,
         content: state.content,
         factCheckPassed: fact.passed,
         safetyPassed: safety.passed,
       });
-      const settings = await getSettings();
-      const structure = validatePublicationStructure(state.platform, state.content, state.sourceUrls);
+      const limits = POST_LENGTH_LIMITS[state.profile.postLength] ?? POST_LENGTH_LIMITS.medium;
+      const structure = validatePublicationStructure(state.platform, state.content, state.sourceUrls, {
+        bannedPhrases: state.profile.bannedPhrases,
+        minLength: limits.min,
+        maxLength: limits.max,
+      });
       const factCheckPassed = fact.passed && structure.length === 0;
       return {
         factCheckPassed,
@@ -91,7 +103,7 @@ export async function runRevisionGraph(input: {
           factCheckPassed,
           safetyPassed: safety.passed,
           qualityTotal: quality.total,
-          minimumScore: settings.qualityMinimumScore ?? 80,
+          minimumScore: state.profile.qualityMinimumScore,
         }),
       };
     })

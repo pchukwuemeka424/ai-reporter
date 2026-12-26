@@ -1,0 +1,47 @@
+import { connectDatabase } from "@/lib/database/connection";
+import { logger } from "@/lib/logging/logger";
+import { getDailyQueue } from "@/lib/queue/queues";
+import { Client } from "@/models/Client";
+
+const PREFIX = "client-";
+
+export function scheduleId(clientId: string): string {
+  return `${PREFIX}${clientId}`;
+}
+
+export function schedulePattern(hour: number, minute: number): string {
+  return `${minute} ${hour} * * *`;
+}
+
+/**
+ * Keeps one repeating job per active client, in that client's timezone.
+ * Redis being down must not block saving a client; the worker syncs again on start.
+ */
+export async function syncClientSchedules(): Promise<void> {
+  try {
+    await connectDatabase();
+    const queue = getDailyQueue();
+    const clients = await Client.find().lean();
+    const wanted = new Set<string>();
+    for (const client of clients) {
+      const id = scheduleId(String(client._id));
+      if (!client.active) {
+        await queue.removeJobScheduler(id);
+        continue;
+      }
+      wanted.add(id);
+      await queue.upsertJobScheduler(
+        id,
+        { pattern: schedulePattern(client.generationHour ?? 6, client.generationMinute ?? 0), tz: client.timezone },
+        { name: "daily-content", data: { clientId: String(client._id), scheduled: true } },
+      );
+    }
+    for (const scheduler of await queue.getJobSchedulers()) {
+      if (scheduler.key.startsWith(PREFIX) && !wanted.has(scheduler.key)) {
+        await queue.removeJobScheduler(scheduler.key);
+      }
+    }
+  } catch (error) {
+    logger.error({ err: error }, "Client schedules could not be synced");
+  }
+}

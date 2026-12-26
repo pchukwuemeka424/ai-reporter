@@ -2,6 +2,7 @@ import { Schema, model, models, type InferSchemaType } from "mongoose";
 
 const contentApprovalSchema = new Schema(
   {
+    clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
     contentId: { type: Schema.Types.ObjectId, ref: "ContentDraft", required: true, index: true },
     platform: { type: String, enum: ["facebook", "linkedin"], required: true },
     administratorId: { type: Schema.Types.ObjectId, ref: "User" },

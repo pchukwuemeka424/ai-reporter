@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { withAuth } from "@/lib/api/guarded";
+import { withClient } from "@/lib/api/guarded";
 import { jsonOk } from "@/lib/api/http";
 import { applyApprovalDecision, markManuallyPublished } from "@/services/approvals/approval.service";
 
@@ -11,27 +11,32 @@ const schema = z.object({
 });
 
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
-  return withAuth(
+  return withClient(
     request,
-    async (user) => {
+    async (user, client) => {
       const { id } = await context.params;
       const body = schema.parse(await request.json());
+      const clientId = String(client._id);
       if (body.decision === "publish") {
-        const draft = await markManuallyPublished({
-          draftId: id,
-          publishedAt: body.publishedAt ? new Date(body.publishedAt) : new Date(),
-          platform: body.platform ?? "facebook",
-          administratorId: user.id,
-        });
-        return jsonOk(draft);
+        return jsonOk(
+          await markManuallyPublished({
+            draftId: id,
+            clientId,
+            publishedAt: body.publishedAt ? new Date(body.publishedAt) : new Date(),
+            platform: body.platform ?? "facebook",
+            administratorId: user.id,
+          }),
+        );
       }
-      const result = await applyApprovalDecision({
-        draftId: id,
-        decision: body.decision,
-        administratorId: user.id,
-        notes: body.notes,
-      });
-      return jsonOk(result);
+      return jsonOk(
+        await applyApprovalDecision({
+          draftId: id,
+          clientId,
+          decision: body.decision,
+          administratorId: user.id,
+          notes: body.notes,
+        }),
+      );
     },
     { mutate: true },
   );

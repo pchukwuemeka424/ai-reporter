@@ -3,7 +3,7 @@ import type { EvidenceRecord } from "@/types";
 export function classifyReliability(publisher: string, url: string): EvidenceRecord["reliability"] {
   const haystack = `${publisher} ${url}`.toLowerCase();
   if (/(nvd.nist.gov|cisa.gov|ncsc.gov.uk|europa.eu)/.test(haystack)) return "official";
-  if (/(microsoft.com|googleblog.com|openai.com|anthropic.com)/.test(haystack)) return "official";
+  if (/(microsoft.com|googleblog.com|blog.google|openai.com|anthropic.com)/.test(haystack)) return "official";
   if (/(bleepingcomputer|reuters|bbc|theguardian)/.test(haystack)) return "reputable";
   return "secondary";
 }

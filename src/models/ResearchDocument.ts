@@ -2,6 +2,7 @@ import { Schema, model, models, type InferSchemaType } from "mongoose";
 
 const researchDocumentSchema = new Schema(
   {
+    clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
     knowledgeDocumentId: {
       type: Schema.Types.ObjectId,
       ref: "KnowledgeDocument",

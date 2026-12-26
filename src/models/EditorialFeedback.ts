@@ -2,6 +2,7 @@ import { Schema, model, models, type InferSchemaType } from "mongoose";
 
 const editorialFeedbackSchema = new Schema(
   {
+    clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
     draftId: { type: Schema.Types.ObjectId, ref: "ContentDraft", required: true, index: true },
     originalContent: { type: String, required: true },
     revisionInstructions: { type: String, required: true },

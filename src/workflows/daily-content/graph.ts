@@ -3,16 +3,28 @@ import { runResearchAgent } from "@/agents/research/agent";
 import { runVerificationAgent } from "@/agents/verification/agent";
 import { runRiskAnalysisAgent } from "@/agents/risk-analysis/agent";
 import { runStrategyAgent } from "@/agents/strategy/agent";
-import { runFacebookWriter } from "@/agents/writers/facebook";
-import { runLinkedInWriter } from "@/agents/writers/linkedin";
+import { runWriter } from "@/agents/writers/writer";
 import { runFactCheckAgent } from "@/agents/fact-checker/agent";
 import { runSafetyAgent } from "@/agents/safety/agent";
 import { runQualityAgent } from "@/agents/quality/agent";
 import { canSubmitForApproval, validatePublicationStructure } from "@/lib/content/quality";
+import { POST_LENGTH_LIMITS } from "@/lib/clients/profile";
 import { getSettings } from "@/services/settings/settings.service";
-import type { EvidenceRecord, QualityScores } from "@/types";
+import type { ClientProfile, EvidenceRecord, Platform, QualityScores } from "@/types";
+
+export interface PlatformDraft {
+  content: string;
+  hashtags: string[];
+  factCheck: boolean;
+  safety: boolean;
+  quality: QualityScores | null;
+  notes: string;
+  ready: boolean;
+}
 
 const DailyState = Annotation.Root({
+  clientId: Annotation<string>,
+  profile: Annotation<ClientProfile>,
   workflowRunId: Annotation<string>,
   topicId: Annotation<string>,
   topicTitle: Annotation<string>,
@@ -25,61 +37,50 @@ const DailyState = Annotation.Root({
   analysisText: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
   angle: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
   discussionQuestion: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
-  facebookContent: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
-  facebookHashtags: Annotation<string[]>({ reducer: (_, next) => next, default: () => [] }),
-  linkedinContent: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
-  linkedinHashtags: Annotation<string[]>({ reducer: (_, next) => next, default: () => [] }),
-  facebookFactCheck: Annotation<boolean>({ reducer: (_, next) => next, default: () => false }),
-  linkedinFactCheck: Annotation<boolean>({ reducer: (_, next) => next, default: () => false }),
-  facebookSafety: Annotation<boolean>({ reducer: (_, next) => next, default: () => false }),
-  linkedinSafety: Annotation<boolean>({ reducer: (_, next) => next, default: () => false }),
-  facebookQuality: Annotation<QualityScores | null>({ reducer: (_, next) => next, default: () => null }),
-  linkedinQuality: Annotation<QualityScores | null>({ reducer: (_, next) => next, default: () => null }),
-  facebookNotes: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
-  linkedinNotes: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
+  drafts: Annotation<Partial<Record<Platform, PlatformDraft>>>({ reducer: (_, next) => next, default: () => ({}) }),
   revisionAttempt: Annotation<number>({ reducer: (_, next) => next, default: () => 0 }),
-  facebookReady: Annotation<boolean>({ reducer: (_, next) => next, default: () => false }),
-  linkedinReady: Annotation<boolean>({ reducer: (_, next) => next, default: () => false }),
   failureReason: Annotation<string>({ reducer: (_, next) => next, default: () => "" }),
 });
 
 export type DailyGraphState = typeof DailyState.State;
 
+function structureRules(profile: ClientProfile) {
+  const limits = POST_LENGTH_LIMITS[profile.postLength] ?? POST_LENGTH_LIMITS.medium;
+  return { bannedPhrases: profile.bannedPhrases, minLength: limits.min, maxLength: limits.max };
+}
+
 async function researchNode(state: DailyGraphState) {
   const research = await runResearchAgent({
+    clientId: state.clientId,
     workflowRunId: state.workflowRunId,
     topicTitle: state.topicTitle,
     topicDescription: state.topicDescription,
     evidence: state.evidence,
   });
-  return {
-    researchSummary: research.summary,
-  };
+  return { researchSummary: research.summary };
 }
 
 async function verifyNode(state: DailyGraphState) {
   const verification = await runVerificationAgent({
+    clientId: state.clientId,
     workflowRunId: state.workflowRunId,
     topicTitle: state.topicTitle,
     evidence: state.evidence,
     findingsSummary: state.researchSummary,
   });
   if (!verification.verified) {
-    return {
-      verified: false,
-      failureReason: verification.evidenceNotes || "Verification failed",
-    };
+    return { verified: false, failureReason: verification.evidenceNotes || "Verification failed" };
   }
   return {
     verified: true,
     confirmedFacts: verification.confirmedFacts,
-    // From here on, only sources that support a confirmed fact exist.
     evidence: verification.citedEvidence,
   };
 }
 
 async function analyseNode(state: DailyGraphState) {
   const analysis = await runRiskAnalysisAgent({
+    clientId: state.clientId,
     workflowRunId: state.workflowRunId,
     topicTitle: state.topicTitle,
     confirmedFacts: state.confirmedFacts,
@@ -97,163 +98,117 @@ async function analyseNode(state: DailyGraphState) {
 
 async function strategyNode(state: DailyGraphState) {
   const strategy = await runStrategyAgent({
+    clientId: state.clientId,
     workflowRunId: state.workflowRunId,
     topicTitle: state.topicTitle,
     pillarKey: state.pillarKey,
     riskSummary: state.analysisText,
+    profile: state.profile,
   });
-  return {
-    angle: strategy.angle,
-    discussionQuestion: strategy.discussionQuestion,
-  };
+  return { angle: strategy.angle, discussionQuestion: strategy.discussionQuestion };
+}
+
+async function writePlatform(state: DailyGraphState, platform: Platform, revisionInstructions?: string) {
+  const sources = state.evidence.map((item) => `${item.sourceTitle} — ${item.sourceUrl}`);
+  return runWriter({
+    clientId: state.clientId,
+    workflowRunId: state.workflowRunId,
+    platform,
+    profile: state.profile,
+    topicTitle: state.topicTitle,
+    facts: state.confirmedFacts,
+    analysis: state.analysisText,
+    angle: state.angle,
+    question: state.discussionQuestion,
+    sources,
+    revisionInstructions,
+  });
 }
 
 async function writeNode(state: DailyGraphState) {
-  const sources = state.evidence.map((item) => `${item.sourceTitle} — ${item.sourceUrl}`);
-  const [facebook, linkedin] = await Promise.all([
-    runFacebookWriter({
-      workflowRunId: state.workflowRunId,
-      topicTitle: state.topicTitle,
-      facts: state.confirmedFacts,
-      analysis: state.analysisText,
-      angle: state.angle,
-      question: state.discussionQuestion,
-      sources,
+  const drafts: Partial<Record<Platform, PlatformDraft>> = { ...state.drafts };
+  await Promise.all(
+    state.profile.platforms.map(async (platform) => {
+      const written = await writePlatform(state, platform);
+      drafts[platform] = {
+        content: written.content,
+        hashtags: written.hashtags,
+        factCheck: false,
+        safety: false,
+        quality: null,
+        notes: "",
+        ready: false,
+      };
     }),
-    runLinkedInWriter({
-      workflowRunId: state.workflowRunId,
-      topicTitle: state.topicTitle,
-      facts: state.confirmedFacts,
-      analysis: state.analysisText,
-      angle: state.angle,
-      question: state.discussionQuestion,
-      sources,
-    }),
-  ]);
-  return {
-    facebookContent: facebook.content,
-    facebookHashtags: facebook.hashtags,
-    linkedinContent: linkedin.content,
-    linkedinHashtags: linkedin.hashtags,
-  };
+  );
+  return { drafts };
 }
 
 async function reviewNode(state: DailyGraphState) {
   const evidenceText = state.evidence.map((item) => item.extractedText).join("\n\n");
-  const settings = await getSettings();
-  const minimum = settings.qualityMinimumScore ?? 80;
-
-  const [fbFact, liFact, fbSafe, liSafe] = await Promise.all([
-    runFactCheckAgent({
-      workflowRunId: state.workflowRunId,
-      platform: "facebook",
-      content: state.facebookContent,
-      facts: state.confirmedFacts,
-      evidenceText,
-    }),
-    runFactCheckAgent({
-      workflowRunId: state.workflowRunId,
-      platform: "linkedin",
-      content: state.linkedinContent,
-      facts: state.confirmedFacts,
-      evidenceText,
-    }),
-    runSafetyAgent({
-      workflowRunId: state.workflowRunId,
-      platform: "facebook",
-      content: state.facebookContent,
-    }),
-    runSafetyAgent({
-      workflowRunId: state.workflowRunId,
-      platform: "linkedin",
-      content: state.linkedinContent,
-    }),
-  ]);
-
-  const [fbQuality, liQuality] = await Promise.all([
-    runQualityAgent({
-      workflowRunId: state.workflowRunId,
-      platform: "facebook",
-      content: state.facebookContent,
-      factCheckPassed: fbFact.passed,
-      safetyPassed: fbSafe.passed,
-    }),
-    runQualityAgent({
-      workflowRunId: state.workflowRunId,
-      platform: "linkedin",
-      content: state.linkedinContent,
-      factCheckPassed: liFact.passed,
-      safetyPassed: liSafe.passed,
-    }),
-  ]);
-
   const urls = state.evidence.map((item) => item.sourceUrl);
-  const fbStructure = validatePublicationStructure("facebook", state.facebookContent, urls);
-  const liStructure = validatePublicationStructure("linkedin", state.linkedinContent, urls);
+  const minimum = state.profile.qualityMinimumScore;
+  const drafts: Partial<Record<Platform, PlatformDraft>> = {};
 
-  return {
-    facebookFactCheck: fbFact.passed && fbStructure.length === 0,
-    linkedinFactCheck: liFact.passed && liStructure.length === 0,
-    facebookSafety: fbSafe.passed,
-    linkedinSafety: liSafe.passed,
-    facebookQuality: fbQuality,
-    linkedinQuality: liQuality,
-    facebookNotes: [fbFact.correctedNotes, fbSafe.issues.join("; "), fbQuality.notes, fbStructure.join("; ")]
-      .filter(Boolean)
-      .join(" | "),
-    linkedinNotes: [liFact.correctedNotes, liSafe.issues.join("; "), liQuality.notes, liStructure.join("; ")]
-      .filter(Boolean)
-      .join(" | "),
-    facebookReady: canSubmitForApproval({
-      factCheckPassed: fbFact.passed && fbStructure.length === 0,
-      safetyPassed: fbSafe.passed,
-      qualityTotal: fbQuality.total,
-      minimumScore: minimum,
+  await Promise.all(
+    state.profile.platforms.map(async (platform) => {
+      const draft = state.drafts[platform];
+      if (!draft) return;
+      const [fact, safety] = await Promise.all([
+        runFactCheckAgent({
+          clientId: state.clientId,
+          workflowRunId: state.workflowRunId,
+          platform,
+          content: draft.content,
+          facts: state.confirmedFacts,
+          evidenceText,
+        }),
+        runSafetyAgent({
+          clientId: state.clientId,
+          workflowRunId: state.workflowRunId,
+          platform,
+          content: draft.content,
+        }),
+      ]);
+      const quality = await runQualityAgent({
+        clientId: state.clientId,
+        workflowRunId: state.workflowRunId,
+        platform,
+        content: draft.content,
+        factCheckPassed: fact.passed,
+        safetyPassed: safety.passed,
+      });
+      const structure = validatePublicationStructure(platform, draft.content, urls, structureRules(state.profile));
+      const factCheck = fact.passed && structure.length === 0;
+      drafts[platform] = {
+        ...draft,
+        factCheck,
+        safety: safety.passed,
+        quality,
+        notes: [fact.correctedNotes, safety.issues.join("; "), quality.notes, structure.join("; ")].filter(Boolean).join(" | "),
+        ready: canSubmitForApproval({
+          factCheckPassed: factCheck,
+          safetyPassed: safety.passed,
+          qualityTotal: quality.total,
+          minimumScore: minimum,
+        }),
+      };
     }),
-    linkedinReady: canSubmitForApproval({
-      factCheckPassed: liFact.passed && liStructure.length === 0,
-      safetyPassed: liSafe.passed,
-      qualityTotal: liQuality.total,
-      minimumScore: minimum,
-    }),
-  };
+  );
+  return { drafts };
 }
 
 async function reviseNode(state: DailyGraphState) {
-  const sources = state.evidence.map((item) => `${item.sourceTitle} — ${item.sourceUrl}`);
-  const updates: Partial<DailyGraphState> = { revisionAttempt: state.revisionAttempt + 1 };
-
-  if (!state.facebookReady) {
-    const facebook = await runFacebookWriter({
-      workflowRunId: state.workflowRunId,
-      topicTitle: state.topicTitle,
-      facts: state.confirmedFacts,
-      analysis: state.analysisText,
-      angle: state.angle,
-      question: state.discussionQuestion,
-      sources,
-      revisionInstructions: `Revise the Facebook draft. Notes: ${state.facebookNotes}`,
-    });
-    updates.facebookContent = facebook.content;
-    updates.facebookHashtags = facebook.hashtags;
-  }
-
-  if (!state.linkedinReady) {
-    const linkedin = await runLinkedInWriter({
-      workflowRunId: state.workflowRunId,
-      topicTitle: state.topicTitle,
-      facts: state.confirmedFacts,
-      analysis: state.analysisText,
-      angle: state.angle,
-      question: state.discussionQuestion,
-      sources,
-      revisionInstructions: `Revise the LinkedIn draft independently. Notes: ${state.linkedinNotes}`,
-    });
-    updates.linkedinContent = linkedin.content;
-    updates.linkedinHashtags = linkedin.hashtags;
-  }
-
-  return updates;
+  const drafts: Partial<Record<Platform, PlatformDraft>> = { ...state.drafts };
+  await Promise.all(
+    state.profile.platforms.map(async (platform) => {
+      const draft = drafts[platform];
+      if (!draft || draft.ready) return;
+      const written = await writePlatform(state, platform, `Revise the ${platform} draft. Notes: ${draft.notes}`);
+      drafts[platform] = { ...draft, content: written.content, hashtags: written.hashtags };
+    }),
+  );
+  return { drafts, revisionAttempt: state.revisionAttempt + 1 };
 }
 
 function afterVerify(state: DailyGraphState) {
@@ -263,8 +218,8 @@ function afterVerify(state: DailyGraphState) {
 async function afterReview(state: DailyGraphState) {
   const settings = await getSettings();
   const maxAttempts = settings.maxRevisionAttempts ?? 3;
-  if (state.facebookReady && state.linkedinReady) return "done";
-  if (state.revisionAttempt >= maxAttempts) return "done";
+  const ready = state.profile.platforms.every((platform) => state.drafts[platform]?.ready);
+  if (ready || state.revisionAttempt >= maxAttempts) return "done";
   return "revise";
 }
 
@@ -291,6 +246,8 @@ export function buildDailyContentGraph() {
 }
 
 export async function runDailyContentGraph(input: {
+  clientId: string;
+  profile: ClientProfile;
   workflowRunId: string;
   topicId: string;
   topicTitle: string;
@@ -298,13 +255,5 @@ export async function runDailyContentGraph(input: {
   pillarKey: string;
   evidence: EvidenceRecord[];
 }) {
-  const graph = buildDailyContentGraph();
-  return graph.invoke({
-    workflowRunId: input.workflowRunId,
-    topicId: input.topicId,
-    topicTitle: input.topicTitle,
-    topicDescription: input.topicDescription,
-    pillarKey: input.pillarKey,
-    evidence: input.evidence,
-  });
+  return buildDailyContentGraph().invoke(input);
 }

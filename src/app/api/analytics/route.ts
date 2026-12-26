@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { withAuth } from "@/lib/api/guarded";
+import { withClient } from "@/lib/api/guarded";
 import { jsonOk } from "@/lib/api/http";
-import { connectDatabase } from "@/lib/database/connection";
+import { UserError } from "@/lib/errors";
 import { ContentAnalytics } from "@/models/ContentAnalytics";
+import { ContentDraft } from "@/models/ContentDraft";
 
 const schema = z.object({
   draftId: z.string(),
@@ -17,29 +18,30 @@ const schema = z.object({
 });
 
 export async function GET(request: Request) {
-  return withAuth(request, async () => {
-    await connectDatabase();
-    const items = await ContentAnalytics.find().sort({ publishedAt: -1 }).limit(100).lean();
-    const byPlatform = {
-      facebook: items.filter((item) => item.platform === "facebook"),
-      linkedin: items.filter((item) => item.platform === "linkedin"),
-    };
-    return jsonOk({ items, byPlatform });
+  return withClient(request, async (_user, client) => {
+    const items = await ContentAnalytics.find({ clientId: client._id }).sort({ publishedAt: -1 }).limit(100).lean();
+    return jsonOk({
+      items,
+      byPlatform: {
+        facebook: items.filter((item) => item.platform === "facebook"),
+        linkedin: items.filter((item) => item.platform === "linkedin"),
+      },
+    });
   });
 }
 
 export async function POST(request: Request) {
-  return withAuth(
+  return withClient(
     request,
-    async (user) => {
-      await connectDatabase();
+    async (user, client) => {
       const body = schema.parse(await request.json());
+      const draft = await ContentDraft.findOne({ _id: body.draftId, clientId: client._id });
+      if (!draft) throw new UserError("Draft not found", 404);
       const engagementRate =
-        body.impressions > 0
-          ? ((body.reactions + body.comments + body.shares) / body.impressions) * 100
-          : 0;
+        body.impressions > 0 ? ((body.reactions + body.comments + body.shares) / body.impressions) * 100 : 0;
       const created = await ContentAnalytics.create({
         ...body,
+        clientId: client._id,
         publishedAt: new Date(body.publishedAt),
         engagementRate,
         recordedBy: user.id,

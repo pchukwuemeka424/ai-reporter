@@ -118,3 +118,28 @@ export interface SessionUser {
   name: string;
   role: UserRole;
 }
+
+/** Everything a run needs to know about the client it is writing for. */
+export interface ClientProfile {
+  clientId: string;
+  name: string;
+  timezone: string;
+  brandVoice: string;
+  audience: string;
+  bannedPhrases: string[];
+  callToAction: string;
+  pillarKeys: string[];
+  platforms: Platform[];
+  approvers: string[];
+  dailyTopicCount: number;
+  topicRepeatDays: number;
+  regionalRelevance: string;
+  technicalDepth: string;
+  postLength: "short" | "medium" | "long";
+  hashtags: string[];
+  qualityMinimumScore: number;
+  generationHour: number;
+  generationMinute: number;
+  active: boolean;
+  publishingPaused: boolean;
+}

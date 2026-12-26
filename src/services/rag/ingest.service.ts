@@ -8,6 +8,7 @@ import { getSettings } from "@/services/settings/settings.service";
 import { getEnv } from "@/config/env";
 
 export async function ingestKnowledgeDocument(input: {
+  clientId: string;
   title: string;
   text: string;
   documentType: "pdf" | "docx" | "txt" | "markdown" | "web" | "advisory" | "guideline" | "publication";
@@ -26,13 +27,14 @@ export async function ingestKnowledgeDocument(input: {
   }
 
   const contentHash = hashContent(cleaned);
-  const existing = await KnowledgeDocument.findOne({ contentHash });
+  const existing = await KnowledgeDocument.findOne({ clientId: input.clientId, contentHash });
   if (existing) {
     return { duplicate: true, document: existing };
   }
 
   const settings = await getSettings();
   const document = await KnowledgeDocument.create({
+    clientId: input.clientId,
     title: input.title,
     publisher: input.publisher ?? "Internal",
     sourceUrl: input.sourceUrl,
@@ -53,6 +55,7 @@ export async function ingestKnowledgeDocument(input: {
     const env = getEnv();
     await ResearchDocument.insertMany(
       chunks.map((text, index) => ({
+        clientId: input.clientId,
         knowledgeDocumentId: document._id,
         chunkIndex: index,
         text,

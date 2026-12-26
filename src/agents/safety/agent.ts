@@ -10,6 +10,7 @@ const DANGEROUS_PATTERNS = [
 ];
 
 export async function runSafetyAgent(input: {
+  clientId: string;
   workflowRunId: string;
   platform: "facebook" | "linkedin";
   content: string;
@@ -25,6 +26,7 @@ export async function runSafetyAgent(input: {
   const result = await runTrackedAgent({
     agentName: "safety-compliance",
     role: "editorial",
+    clientId: input.clientId,
     workflowRunId: input.workflowRunId,
     task: `Safety review ${input.platform} draft`,
     system: `${SAFETY_SYSTEM_RULES} Fail the review if the draft contains dangerous operational instructions, private data, victim-blaming, defamation, sensationalism, or child exploitation material.`,

@@ -2,6 +2,7 @@ import { Schema, model, models, type InferSchemaType } from "mongoose";
 
 const agentRunSchema = new Schema(
   {
+    clientId: { type: Schema.Types.ObjectId, ref: "Client", index: true },
     agentName: { type: String, required: true, index: true },
     executionId: { type: String, required: true, unique: true },
     workflowRunId: { type: Schema.Types.ObjectId, ref: "WorkflowRun", index: true },

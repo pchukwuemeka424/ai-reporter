@@ -3,16 +3,19 @@
 import { useQuery } from "@tanstack/react-query";
 import { apiGet } from "@/lib/api/client";
 import { Card, CardTitle } from "@/components/ui/card";
+import { useClient, withClientId } from "@/components/dashboard/client-context";
 
 export default function ResearchPage() {
+  const { clientId } = useClient();
   const query = useQuery({
-    queryKey: ["research"],
+    queryKey: ["research", clientId],
+    enabled: Boolean(clientId),
     queryFn: () =>
       apiGet<{
         sources: Array<{ title: string; publisher: string; url: string; verificationStatus: string; reliability: string }>;
         registry: Array<{ name: string; enabled: boolean; lastError?: string; lastFetchedAt?: string }>;
         topics: Array<{ title: string; pillarKey: string; scores?: { total?: number }; cveIds?: string[] }>;
-      }>("/api/research"),
+      }>(withClientId("/api/research", clientId)),
   });
 
   return (

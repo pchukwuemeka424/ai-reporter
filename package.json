@@ -15,7 +15,8 @@
     "setup:admin": "tsx scripts/setup-admin.ts",
     "seed": "tsx scripts/seed.ts",
     "ingest:sources": "tsx scripts/ingest-sources.ts",
-    "atlas:index": "tsx scripts/create-vector-index.ts"
+    "atlas:index": "tsx scripts/create-vector-index.ts",
+    "migrate:clients": "tsx scripts/migrate-clients.ts"
   },
   "dependencies": {
     "@langchain/core": "^1.5.7",

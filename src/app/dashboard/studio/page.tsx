@@ -6,6 +6,7 @@ import { apiGet, apiSend } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { ErrorNote, LoadingNote, SuccessNote, useAction } from "@/components/ui/feedback";
+import { useClient, withClientId } from "@/components/dashboard/client-context";
 
 interface Draft {
   _id: string;
@@ -22,9 +23,11 @@ interface Draft {
 const FAILED = ["fact_check_failed", "safety_failed", "quality_failed"];
 
 export default function StudioPage() {
+  const { clientId } = useClient();
   const query = useQuery({
-    queryKey: ["drafts"],
-    queryFn: () => apiGet<{ items: Draft[] }>("/api/content?limit=50"),
+    queryKey: ["drafts", clientId],
+    enabled: Boolean(clientId),
+    queryFn: () => apiGet<{ items: Draft[] }>(withClientId("/api/content?limit=50", clientId)),
   });
   const [selectedId, setSelectedId] = useState<string>("");
   const drafts = useMemo(() => query.data?.items ?? [], [query.data?.items]);
@@ -45,7 +48,7 @@ export default function StudioPage() {
   function decide(name: string, body: Record<string, unknown>, done: string) {
     if (!selected) return;
     void action.run(name, async () => {
-      await apiSend(`/api/content/${selected._id}/decision`, "POST", body);
+      await apiSend(withClientId(`/api/content/${selected._id}/decision`, clientId), "POST", body);
       await query.refetch();
       return done;
     });

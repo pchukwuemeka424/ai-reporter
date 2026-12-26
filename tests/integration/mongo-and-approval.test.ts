@@ -5,6 +5,7 @@ import { ContentDraft } from "@/models/ContentDraft";
 import { ContentApproval } from "@/models/ContentApproval";
 import { TelegramNonce } from "@/models/TelegramNonce";
 import { applyApprovalDecision } from "@/services/approvals/approval.service";
+import { createTestClient } from "../helpers/client";
 
 let memory: MongoMemoryServer | null = null;
 
@@ -28,8 +29,10 @@ describe("mongodb approval integration", () => {
   });
 
   it("approves facebook independently of linkedin and rejects replayed callbacks", async () => {
+    const client = await createTestClient("Approvals");
     const topicId = new mongoose.Types.ObjectId();
     const facebook = await ContentDraft.create({
+      clientId: client._id,
       topicId,
       platform: "facebook",
       fullContent: "Facebook draft ".repeat(30) + " What will you change? #CyberSecurity",
@@ -40,6 +43,7 @@ describe("mongodb approval integration", () => {
       revisionNumber: 1,
     });
     const linkedin = await ContentDraft.create({
+      clientId: client._id,
       topicId,
       platform: "linkedin",
       fullContent: "LinkedIn draft ".repeat(30) + " What will you change? #CyberSecurity",
@@ -84,7 +88,9 @@ describe("mongodb approval integration", () => {
   });
 
   it("refuses to approve unverified drafts", async () => {
+    const client = await createTestClient("Unverified");
     const draft = await ContentDraft.create({
+      clientId: client._id,
       topicId: new mongoose.Types.ObjectId(),
       platform: "facebook",
       fullContent: "Unverified draft",

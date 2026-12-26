@@ -28,8 +28,21 @@ export async function telegramApi<T>(method: string, body: Record<string, unknow
 
 export function isAuthorisedTelegramUser(userId: string | number | undefined): boolean {
   if (userId === undefined) return false;
-  const allowed = getEnv().telegramAuthorizedUserIds;
-  return allowed.includes(String(userId));
+  return getEnv().telegramAuthorizedUserIds.includes(String(userId));
+}
+
+/** Agency admins may approve any client. A client's own approvers may approve only that client. */
+export async function canApproveClient(userId: string, clientId: unknown): Promise<boolean> {
+  if (isAuthorisedTelegramUser(userId)) return true;
+  const { Client } = await import("@/models/Client");
+  const client = await Client.findById(clientId).lean();
+  return Boolean(client?.approvers?.includes(userId));
+}
+
+export async function isKnownTelegramUser(userId: string): Promise<boolean> {
+  if (isAuthorisedTelegramUser(userId)) return true;
+  const { Client } = await import("@/models/Client");
+  return Boolean(await Client.exists({ approvers: userId, active: true }));
 }
 
 export function signCallback(payload: string): string {

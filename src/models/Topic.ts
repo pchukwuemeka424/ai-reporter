@@ -15,8 +15,9 @@ const topicScoreSchema = new Schema(
 
 const topicSchema = new Schema(
   {
+    clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
     title: { type: String, required: true, index: true },
-    slug: { type: String, required: true, unique: true },
+    slug: { type: String, required: true },
     description: { type: String, required: true },
     pillarKey: { type: String, required: true, index: true },
     kind: { type: String, enum: ["breaking", "evergreen"], default: "breaking" },
@@ -47,6 +48,7 @@ const topicSchema = new Schema(
   { timestamps: true, collection: "topics" },
 );
 
+topicSchema.index({ clientId: 1, slug: 1 }, { unique: true });
 topicSchema.index({ title: "text", description: "text", keywords: "text" });
 topicSchema.index({ lastPublishedAt: 1, pillarKey: 1 });
 

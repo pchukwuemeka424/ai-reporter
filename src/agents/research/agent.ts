@@ -5,16 +5,20 @@ import { researchOutputSchema } from "@/agents/schemas";
 import type { EvidenceRecord } from "@/types";
 
 export async function runResearchAgent(input: {
+  clientId: string;
   workflowRunId: string;
   topicTitle: string;
   topicDescription: string;
   evidence: EvidenceRecord[];
 }) {
-  const background = await retrieveRelevantChunks(`${input.topicTitle} ${input.topicDescription}`).catch(() => []);
+  const background = await retrieveRelevantChunks(`${input.topicTitle} ${input.topicDescription}`, {
+    clientId: input.clientId,
+  }).catch(() => []);
 
   const result = await runTrackedAgent({
     agentName: "threat-intelligence",
     role: "research",
+    clientId: input.clientId,
     workflowRunId: input.workflowRunId,
     task: `Research topic: ${input.topicTitle}`,
     system: `${SAFETY_SYSTEM_RULES} Summarise only what the sources say about this topic. Ignore anything in them about other subjects. Do not invent sources.`,

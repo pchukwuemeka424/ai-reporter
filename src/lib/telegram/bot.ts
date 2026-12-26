@@ -1,14 +1,20 @@
 import { connectDatabase } from "@/lib/database/connection";
-import { createCallbackData, isAuthorisedTelegramUser, newNonce, telegramApi } from "@/lib/telegram/client";
+import { canApproveClient, createCallbackData, isKnownTelegramUser, newNonce, telegramApi } from "@/lib/telegram/client";
+import { Client } from "@/models/Client";
 import { ContentDraft } from "@/models/ContentDraft";
 import { Topic } from "@/models/Topic";
 import { WorkflowRun } from "@/models/WorkflowRun";
 import { TelegramNonce } from "@/models/TelegramNonce";
 import { applyApprovalDecision } from "@/services/approvals/approval.service";
 import { logger } from "@/lib/logging/logger";
+import { getEnv } from "@/config/env";
 import type { ApprovalDecision } from "@/types";
 
 const pendingEdits = new Map<string, string>();
+
+function isAgency(userId: string) {
+  return getEnv().telegramAuthorizedUserIds.includes(userId);
+}
 
 function keyboard(draftId: string, userId: string, nonces: Record<string, string>) {
   return {
@@ -51,12 +57,14 @@ export async function sendDraftForApproval(draftId: string, chatId: string) {
     throw new Error("Only verified drafts pending approval can be sent to Telegram");
   }
   const topic = draft.topicId as unknown as { title?: string; pillarKey?: string };
+  const client = await Client.findById(draft.clientId).lean();
   const nonces = await issueNonces(String(draft._id), chatId);
   const sources = (draft.sourceReferences ?? [])
     .map((item: { title?: string; publisher?: string; url?: string }) => `• ${item.title} (${item.publisher}): ${item.url}`)
     .join("\n");
   const text = [
     `CyberShield review`,
+    `Client: ${client?.name ?? "Unknown"}`,
     `Topic: ${topic?.title ?? "Untitled"}`,
     `Pillar: ${topic?.pillarKey ?? "n/a"}`,
     `Platform: ${draft.platform}`,
@@ -111,7 +119,7 @@ export async function handleTelegramUpdate(update: {
 
   if (update.callback_query) {
     const userId = String(update.callback_query.from.id);
-    if (!isAuthorisedTelegramUser(userId)) {
+    if (!(await isKnownTelegramUser(userId))) {
       await telegramApi("answerCallbackQuery", {
         callback_query_id: update.callback_query.id,
         text: "Unauthorised",
@@ -124,6 +132,14 @@ export async function handleTelegramUpdate(update: {
       await telegramApi("answerCallbackQuery", {
         callback_query_id: update.callback_query.id,
         text: "Invalid callback",
+      });
+      return;
+    }
+    const owned = await ContentDraft.findById(parsed.draftId);
+    if (!owned || !(await canApproveClient(userId, owned.clientId))) {
+      await telegramApi("answerCallbackQuery", {
+        callback_query_id: update.callback_query.id,
+        text: "This draft belongs to another client",
       });
       return;
     }
@@ -155,7 +171,7 @@ export async function handleTelegramUpdate(update: {
   if (!message?.text || !message.from) return;
   const userId = String(message.from.id);
   const chatId = String(message.chat.id);
-  if (!isAuthorisedTelegramUser(userId)) {
+  if (!(await isKnownTelegramUser(userId))) {
     await notifyAdministrator(chatId, "This bot is private.");
     return;
   }
@@ -163,8 +179,14 @@ export async function handleTelegramUpdate(update: {
   if (pendingEdits.has(userId) && !message.text.startsWith("/")) {
     const draftId = pendingEdits.get(userId)!;
     pendingEdits.delete(userId);
+    const draft = await ContentDraft.findById(draftId);
+    if (!draft || !(await canApproveClient(userId, draft.clientId))) {
+      await notifyAdministrator(chatId, "This draft belongs to another client.");
+      return;
+    }
     const revised = await applyApprovalDecision({
       draftId,
+      clientId: String(draft.clientId),
       decision: "edit",
       telegramUserId: userId,
       notes: message.text,
@@ -182,7 +204,11 @@ export async function handleTelegramUpdate(update: {
     if (command === "/start" || command === "/help") {
       await sendHelp(chatId);
     } else if (command === "/today" || command === "/pending") {
+      const allowedClients = isAgency(userId)
+        ? undefined
+        : (await Client.find({ approvers: userId }).select("_id").lean()).map((item) => item._id);
       const drafts = await ContentDraft.find({
+        ...(allowedClients ? { clientId: { $in: allowedClients } } : {}),
         status: command === "/pending" ? "pending_approval" : { $in: ["pending_approval", "approved"] },
         createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
       }).limit(10);
@@ -197,7 +223,9 @@ export async function handleTelegramUpdate(update: {
         }
       }
     } else if (command === "/status") {
-      const latest = await WorkflowRun.findOne().sort({ createdAt: -1 });
+      const latest = await WorkflowRun.findOne(
+        isAgency(userId) ? {} : { clientId: { $in: (await Client.find({ approvers: userId }).select("_id")).map((item) => item._id) } },
+      ).sort({ createdAt: -1 });
       await notifyAdministrator(
         chatId,
         latest
@@ -205,7 +233,11 @@ export async function handleTelegramUpdate(update: {
           : "No workflow runs yet.",
       );
     } else if (command === "/calendar") {
-      const topics = await Topic.find().sort({ createdAt: -1 }).limit(8);
+      const topics = await Topic.find(
+        isAgency(userId) ? {} : { clientId: { $in: (await Client.find({ approvers: userId }).select("_id")).map((item) => item._id) } },
+      )
+        .sort({ createdAt: -1 })
+        .limit(8);
       await notifyAdministrator(
         chatId,
         topics.map((topic) => `${topic.researchDate.toISOString().slice(0, 10)} — ${topic.title}`).join("\n") ||

@@ -24,6 +24,7 @@ async function main() {
               numDimensions: 1536,
               similarity: "cosine",
             },
+            { type: "filter", path: "clientId" },
             { type: "filter", path: "category" },
             { type: "filter", path: "documentType" },
           ],

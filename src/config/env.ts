@@ -24,7 +24,6 @@ const envSchema = z.object({
   ENCRYPTION_KEY: z
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, "ENCRYPTION_KEY must be 64 hex characters"),
-  CRON_SECRET: z.string().min(16, "CRON_SECRET must be at least 16 characters"),
   SESSION_MAX_AGE_SECONDS: z.coerce.number().int().positive().default(43200),
   ADMIN_EMAIL: optionalString,
   ADMIN_PASSWORD: optionalString,

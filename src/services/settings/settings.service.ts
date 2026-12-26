@@ -64,6 +64,9 @@ export async function ensureDefaults(): Promise<void> {
     { key: { $in: RETIRED_SOURCE_KEYS } },
     { $set: { enabled: false, lastError: "This feed was retired by its publisher" } },
   );
+
+  const { migrateToClients } = await import("@/services/clients/migrate");
+  await migrateToClients();
 }
 
 export async function getSettings() {
@@ -111,10 +114,6 @@ export const timezoneSchema = z.string().trim().refine(isTimezone, "Unknown time
 
 export const settingsPatchSchema = z
   .object({
-    timezone: timezoneSchema,
-    dailyTopicCount: z.number().int().min(1).max(5),
-    topicRepeatDays: z.number().int().min(1).max(365),
-    qualityMinimumScore: z.number().min(0).max(100),
     maxRevisionAttempts: z.number().int().min(1).max(6),
     llm: z
       .object({

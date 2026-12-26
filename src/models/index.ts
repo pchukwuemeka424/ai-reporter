@@ -15,3 +15,5 @@ export { SystemSettings } from "@/models/SystemSettings";
 export { AuditLog } from "@/models/AuditLog";
 export { TelegramNonce } from "@/models/TelegramNonce";
 export { ResearchSourceRegistry } from "@/models/ResearchSourceRegistry";
+export { Client } from "@/models/Client";
+export { IngestionRun } from "@/models/IngestionRun";

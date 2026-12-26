@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { SECURITY_HEADERS } from "@/lib/security/headers";
 
-const PUBLIC_PATHS = ["/login", "/api/auth", "/api/health", "/api/cron", "/api/telegram"];
+const PUBLIC_PATHS = ["/login", "/api/auth", "/api/health", "/api/telegram"];
 
 function isPublic(pathname: string): boolean {
   return PUBLIC_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));

@@ -3,6 +3,7 @@ import { runTrackedAgent } from "@/agents/runtime";
 import { riskOutputSchema } from "@/agents/schemas";
 
 export async function runRiskAnalysisAgent(input: {
+  clientId: string;
   workflowRunId: string;
   topicTitle: string;
   confirmedFacts: string[];
@@ -10,6 +11,7 @@ export async function runRiskAnalysisAgent(input: {
   const result = await runTrackedAgent({
     agentName: "risk-analysis",
     role: "analysis",
+    clientId: input.clientId,
     workflowRunId: input.workflowRunId,
     task: `Analyse risk: ${input.topicTitle}`,
     system: `${SAFETY_SYSTEM_RULES} Explain implications for technical and non-technical readers without operational attack detail.`,

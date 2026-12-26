@@ -8,7 +8,7 @@ import type { RetrievedChunk } from "@/types";
 
 export async function retrieveRelevantChunks(
   query: string,
-  filters: { category?: string; documentType?: string } = {},
+  filters: { clientId: string; category?: string; documentType?: string },
 ): Promise<RetrievedChunk[]> {
   await connectDatabase();
   const env = getEnv();
@@ -26,12 +26,11 @@ export async function retrieveRelevantChunks(
           queryVector,
           numCandidates: Math.max(50, topK * 10),
           limit: topK,
-          filter: Object.keys(filters).length
-            ? {
-                ...(filters.category ? { category: filters.category } : {}),
-                ...(filters.documentType ? { documentType: filters.documentType } : {}),
-              }
-            : undefined,
+          filter: {
+            clientId: filters.clientId,
+            ...(filters.category ? { category: filters.category } : {}),
+            ...(filters.documentType ? { documentType: filters.documentType } : {}),
+          },
         },
       },
       {
@@ -59,7 +58,7 @@ export async function retrieveRelevantChunks(
     }));
   }
 
-  const queryFilter: Record<string, unknown> = {};
+  const queryFilter: Record<string, unknown> = { clientId: filters.clientId };
   if (filters.category) queryFilter.category = filters.category;
   if (filters.documentType) queryFilter.documentType = filters.documentType;
   const candidates = await ResearchDocument.find(queryFilter).limit(500).lean();

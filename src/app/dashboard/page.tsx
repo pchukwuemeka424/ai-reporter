@@ -5,6 +5,7 @@ import { apiGet, apiSend } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
 import { Card, CardTitle } from "@/components/ui/card";
 import { ErrorNote, SuccessNote, useAction } from "@/components/ui/feedback";
+import { useClient, withClientId } from "@/components/dashboard/client-context";
 
 interface Overview {
   latestWorkflow?: { status?: string; currentStage?: string; error?: string; executionId?: string };
@@ -19,9 +20,11 @@ interface Overview {
 }
 
 export default function OverviewPage() {
+  const { clientId } = useClient();
   const query = useQuery({
-    queryKey: ["overview"],
-    queryFn: () => apiGet<Overview>("/api/dashboard/overview"),
+    queryKey: ["overview", clientId],
+    enabled: Boolean(clientId),
+    queryFn: () => apiGet<Overview>(withClientId("/api/dashboard/overview", clientId)),
   });
 
   const data = query.data;
@@ -38,7 +41,7 @@ export default function OverviewPage() {
           disabled={action.pending !== null}
           onClick={() =>
             action.run("run", async () => {
-              await apiSend("/api/jobs", "POST");
+              await apiSend(withClientId("/api/jobs", clientId), "POST");
               await query.refetch();
               return "Run queued. Drafts appear in Content Studio when it finishes.";
             })

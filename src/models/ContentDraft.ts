@@ -15,6 +15,7 @@ const qualitySchema = new Schema(
 
 const contentDraftSchema = new Schema(
   {
+    clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
     topicId: { type: Schema.Types.ObjectId, ref: "Topic", required: true, index: true },
     workflowRunId: { type: Schema.Types.ObjectId, ref: "WorkflowRun", index: true },
     platform: { type: String, enum: ["facebook", "linkedin"], required: true, index: true },

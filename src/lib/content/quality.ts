@@ -39,10 +39,13 @@ export function validatePublicationStructure(
   platform: "facebook" | "linkedin",
   content: string,
   allowedUrls?: string[],
+  rules?: { bannedPhrases?: string[]; minLength?: number; maxLength?: number },
 ): string[] {
   const issues: string[] = [];
-  if (content.trim().length < 280) issues.push("Post is too short");
-  if (content.trim().length > 5000) issues.push("Post is too long");
+  const min = rules?.minLength ?? 280;
+  const max = rules?.maxLength ?? 5000;
+  if (content.trim().length < min) issues.push("Post is too short");
+  if (content.trim().length > max) issues.push("Post is too long");
   if (!content.includes("#")) issues.push("Hashtags are missing");
   if (!REQUIRED_MARKERS[platform].every((marker) => content.includes(marker))) {
     issues.push("A discussion question is missing");
@@ -50,6 +53,9 @@ export function validatePublicationStructure(
   if (/\b(in today's digital landscape|delve into|as an ai)\b/i.test(content)) {
     issues.push("Generic AI phrasing detected");
   }
+  const banned = (rules?.bannedPhrases ?? []).filter((phrase) => phrase.trim());
+  const hit = banned.find((phrase) => content.toLowerCase().includes(phrase.toLowerCase()));
+  if (hit) issues.push(`Banned phrase used: ${hit}`);
   if (allowedUrls) {
     const unknown = findUnknownLinks(content, allowedUrls);
     if (unknown.length) issues.push(`Links that are not verified sources: ${unknown.join(", ")}`);

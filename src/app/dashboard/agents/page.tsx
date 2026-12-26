@@ -3,10 +3,13 @@
 import { useQuery } from "@tanstack/react-query";
 import { apiGet } from "@/lib/api/client";
 import { Card } from "@/components/ui/card";
+import { useClient, withClientId } from "@/components/dashboard/client-context";
 
 export default function AgentsPage() {
+  const { clientId } = useClient();
   const query = useQuery({
-    queryKey: ["agents"],
+    queryKey: ["agents", clientId],
+    enabled: Boolean(clientId),
     queryFn: () =>
       apiGet<{
         items: Array<{
@@ -20,7 +23,7 @@ export default function AgentsPage() {
           error?: string;
           retryCount?: number;
         }>;
-      }>("/api/agents"),
+      }>(withClientId("/api/agents", clientId)),
   });
 
   return (

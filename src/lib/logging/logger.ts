@@ -21,7 +21,6 @@ export const logger: Logger = pino({
       "TELEGRAM_BOT_TOKEN",
       "AUTH_SECRET",
       "ENCRYPTION_KEY",
-      "CRON_SECRET",
       "req.headers.authorization",
       "req.headers.cookie",
     ],

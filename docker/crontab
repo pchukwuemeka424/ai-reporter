@@ -1,3 +1,0 @@
-# Daily CyberShield workflow at 06:00 Europe/London. Install on the VPS with crontab.
-CRON_TZ=Europe/London
-0 6 * * * curl -fsS -X POST -H "x-cron-secret: ${CRON_SECRET}" ${APP_URL}/api/cron/daily

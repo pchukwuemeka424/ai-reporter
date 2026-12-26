@@ -2,6 +2,7 @@ import { Schema, model, models, type InferSchemaType } from "mongoose";
 
 const scheduledJobSchema = new Schema(
   {
+    clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
     jobKey: { type: String, required: true, unique: true },
     jobType: { type: String, enum: ["daily-content", "manual-rerun", "revision"], required: true },
     executionDate: { type: String, required: true, index: true },

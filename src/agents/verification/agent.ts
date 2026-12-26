@@ -6,6 +6,7 @@ import { linkFactsToSources } from "@/services/topics/evidence.service";
 import type { EvidenceRecord } from "@/types";
 
 export async function runVerificationAgent(input: {
+  clientId: string;
   workflowRunId: string;
   topicTitle: string;
   evidence: EvidenceRecord[];
@@ -23,6 +24,7 @@ export async function runVerificationAgent(input: {
   const result = await runTrackedAgent({
     agentName: "research-verification",
     role: "factChecking",
+    clientId: input.clientId,
     workflowRunId: input.workflowRunId,
     task: `Verify topic: ${input.topicTitle}`,
     system: `${SAFETY_SYSTEM_RULES} Separate confirmed facts from speculation. For every confirmed fact, list the refs of the sources that state it. Leave out facts about other topics. If evidence is weak, set verified to false.`,

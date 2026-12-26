@@ -3,6 +3,7 @@ import { runTrackedAgent } from "@/agents/runtime";
 import { factCheckOutputSchema } from "@/agents/schemas";
 
 export async function runFactCheckAgent(input: {
+  clientId: string;
   workflowRunId: string;
   platform: "facebook" | "linkedin";
   content: string;
@@ -12,6 +13,7 @@ export async function runFactCheckAgent(input: {
   const result = await runTrackedAgent({
     agentName: "fact-checker",
     role: "factChecking",
+    clientId: input.clientId,
     workflowRunId: input.workflowRunId,
     task: `Fact-check ${input.platform} draft`,
     system: `${SAFETY_SYSTEM_RULES} Reject unsupported claims, fabricated statistics, incorrect CVE identifiers, and invented incidents. A failed check must set passed to false.`,

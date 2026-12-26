@@ -14,8 +14,7 @@ export default function SettingsPage() {
     queryFn: () =>
       apiGet<{
         settings: {
-          timezone: string;
-          qualityMinimumScore: number;
+          maxRevisionAttempts?: number;
           llm?: { writingModel?: string; researchModel?: string };
           credentials?: { openrouterConfigured?: boolean; telegramConfigured?: boolean };
         };
@@ -30,8 +29,7 @@ export default function SettingsPage() {
     const form = new FormData(event.currentTarget);
     void action.run("save", async () => {
       await apiSend("/api/settings", "PATCH", {
-        timezone: String(form.get("timezone")),
-        qualityMinimumScore: Number(form.get("qualityMinimumScore")),
+        maxRevisionAttempts: Number(form.get("maxRevisionAttempts")),
         llm: {
           researchModel: String(form.get("researchModel")),
           writingModel: String(form.get("writingModel")),
@@ -55,16 +53,16 @@ export default function SettingsPage() {
       {query.isPending ? <LoadingNote /> : null}
       {settings ? (
         <Card>
-          <CardTitle>Editorial and model configuration</CardTitle>
+          <CardTitle>Agency models and keys</CardTitle>
           <form className="mt-4 grid gap-3 md:grid-cols-2" onSubmit={onSubmit}>
-            <Input name="timezone" defaultValue={settings?.timezone ?? "Europe/London"} />
-            <Input name="qualityMinimumScore" type="number" defaultValue={settings?.qualityMinimumScore ?? 80} />
             <Input
-              name="researchModel"
-              defaultValue={settings?.llm?.researchModel ?? ""}
-              placeholder="Research model"
+              name="maxRevisionAttempts"
+              type="number"
+              defaultValue={settings.maxRevisionAttempts ?? 3}
+              placeholder="Revision attempts"
             />
-            <Input name="writingModel" defaultValue={settings?.llm?.writingModel ?? ""} placeholder="Writing model" />
+            <Input name="researchModel" defaultValue={settings.llm?.researchModel ?? ""} placeholder="Research model" />
+            <Input name="writingModel" defaultValue={settings.llm?.writingModel ?? ""} placeholder="Writing model" />
             <Input
               name="openrouterApiKey"
               type="password"
@@ -73,8 +71,8 @@ export default function SettingsPage() {
             <Button type="submit">Save settings</Button>
           </form>
           <p className="mt-3 text-sm text-[#5b6b7c]">
-            OpenRouter configured: {settings?.credentials?.openrouterConfigured ? "yes" : "no"} · Telegram configured:{" "}
-            {settings?.credentials?.telegramConfigured ? "yes" : "no"}
+            OpenRouter configured: {settings.credentials?.openrouterConfigured ? "yes" : "no"} · Telegram configured:{" "}
+            {settings.credentials?.telegramConfigured ? "yes" : "no"}
           </p>
         </Card>
       ) : null}

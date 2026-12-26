@@ -7,6 +7,7 @@ import type { LlmCompletionResult } from "@/lib/llm/types";
 export async function runTrackedAgent<T>(options: {
   agentName: AgentName;
   role: LlmRole;
+  clientId?: string;
   workflowRunId?: string;
   task: string;
   system: string;
@@ -16,6 +17,7 @@ export async function runTrackedAgent<T>(options: {
   const executionId = crypto.randomUUID();
   const startedAt = new Date();
   await AgentRun.create({
+    clientId: options.clientId,
     agentName: options.agentName,
     executionId,
     workflowRunId: options.workflowRunId,
