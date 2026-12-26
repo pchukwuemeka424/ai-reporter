@@ -115,6 +115,7 @@ export const timezoneSchema = z.string().trim().refine(isTimezone, "Unknown time
 export const settingsPatchSchema = z
   .object({
     maxRevisionAttempts: z.number().int().min(1).max(6),
+    publishingPaused: z.boolean(),
     llm: z
       .object({
         defaultProvider: z.enum(["openrouter", "openai", "anthropic", "ollama"]),

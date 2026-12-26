@@ -15,6 +15,7 @@ export default function SettingsPage() {
       apiGet<{
         settings: {
           maxRevisionAttempts?: number;
+          publishingPaused?: boolean;
           llm?: { writingModel?: string; researchModel?: string };
           credentials?: { openrouterConfigured?: boolean; telegramConfigured?: boolean };
         };
@@ -30,6 +31,7 @@ export default function SettingsPage() {
     void action.run("save", async () => {
       await apiSend("/api/settings", "PATCH", {
         maxRevisionAttempts: Number(form.get("maxRevisionAttempts")),
+        publishingPaused: form.get("publishingPaused") === "on",
         llm: {
           researchModel: String(form.get("researchModel")),
           writingModel: String(form.get("writingModel")),
@@ -63,6 +65,10 @@ export default function SettingsPage() {
             />
             <Input name="researchModel" defaultValue={settings.llm?.researchModel ?? ""} placeholder="Research model" />
             <Input name="writingModel" defaultValue={settings.llm?.writingModel ?? ""} placeholder="Writing model" />
+            <label className="flex items-center gap-2 text-sm md:col-span-2">
+              <input type="checkbox" name="publishingPaused" defaultChecked={Boolean(settings.publishingPaused)} />
+              Pause all automatic publishing
+            </label>
             <Input
               name="openrouterApiKey"
               type="password"

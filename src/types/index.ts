@@ -13,7 +13,8 @@ export type DraftStatus =
   | "rejected"
   | "revision_requested"
   | "regenerating"
-  | "manually_published";
+  | "manually_published"
+  | "published";
 
 export type ApprovalDecision =
   | "approve"

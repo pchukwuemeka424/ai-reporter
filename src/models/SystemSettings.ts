@@ -10,6 +10,7 @@ const systemSettingsSchema = new Schema(
     topicRepeatDays: { type: Number, default: 90 },
     qualityMinimumScore: { type: Number, default: 80 },
     maxRevisionAttempts: { type: Number, default: 3 },
+    publishingPaused: { type: Boolean, default: false },
     writingTone: { type: String, default: "professional-educational" },
     audience: { type: String, default: "business leaders and everyday users" },
     technicalDepth: { type: String, default: "accessible" },

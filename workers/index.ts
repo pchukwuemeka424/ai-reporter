@@ -3,18 +3,24 @@ import { Worker } from "bullmq";
 import { loadEnv, getEnv, hasTelegramConfig } from "../src/config/env";
 import { connectDatabase } from "../src/lib/database/connection";
 import { getRedis } from "../src/lib/redis/client";
-import { QUEUE_NAMES, getDeadLetterQueue } from "../src/lib/queue/queues";
-import { syncClientSchedules } from "../src/lib/queue/schedules";
+import { QUEUE_NAMES, getDeadLetterQueue, getPublishQueue } from "../src/lib/queue/queues";
+import { syncClientSchedules, syncPublishScheduler } from "../src/lib/queue/schedules";
 import { logger } from "../src/lib/logging/logger";
 import { enqueueDailyWorkflow, runDailyWorkflow } from "../src/workflows/daily-content/run";
 import { pollTelegramUpdates } from "../src/lib/telegram/bot";
 import { ensureDefaults } from "../src/services/settings/settings.service";
+import {
+  findDuePublications,
+  publishDuePublication,
+  sweepStuckPublications,
+} from "../src/services/publishing/publish.service";
 
 async function main() {
   loadEnv();
   await connectDatabase();
   await ensureDefaults();
   await syncClientSchedules();
+  await syncPublishScheduler();
   const connection = getRedis();
   const env = getEnv();
 
@@ -50,6 +56,29 @@ async function main() {
     { connection },
   );
 
+  const publishWorker = new Worker(
+    QUEUE_NAMES.publish,
+    async (job) => {
+      if (job.data.tick) {
+        await sweepStuckPublications();
+        const due = await findDuePublications();
+        const queue = getPublishQueue();
+        for (const item of due) {
+          await queue.add("publish-one", { publicationId: String(item._id) });
+        }
+        return;
+      }
+      if (job.data.publicationId) {
+        await publishDuePublication(String(job.data.publicationId));
+      }
+    },
+    { connection, concurrency: 1 },
+  );
+
+  publishWorker.on("failed", (job, error) => {
+    logger.error({ err: error, jobId: job?.id }, "Publish worker job failed");
+  });
+
   logger.info("CyberShield workers started");
 
   if (env.TELEGRAM_POLLING && hasTelegramConfig()) {
@@ -67,7 +96,7 @@ async function main() {
   }
 
   const shutdown = async () => {
-    await Promise.all([dailyWorker.close(), contentWorker.close()]);
+    await Promise.all([dailyWorker.close(), contentWorker.close(), publishWorker.close()]);
     process.exit(0);
   };
   process.on("SIGINT", shutdown);

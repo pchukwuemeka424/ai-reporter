@@ -180,7 +180,10 @@ export async function reviseDraft(options: {
   });
 
   draft.status = "revision_requested";
+  draft.approvedContentHash = undefined;
   await draft.save();
+  const { cancelPublicationForDraft } = await import("@/services/publishing/publish.service");
+  await cancelPublicationForDraft(String(draft._id));
   feedback.revisedContent = revised.content;
   feedback.status = "completed";
   await feedback.save();

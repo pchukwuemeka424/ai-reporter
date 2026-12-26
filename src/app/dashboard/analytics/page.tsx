@@ -64,7 +64,7 @@ export default function AnalyticsPage() {
         <form className="mt-3 grid gap-3 md:grid-cols-3" onSubmit={onSubmit}>
           <select name="draftId" className="rounded-md border px-3 py-2 text-sm" required>
             {(drafts.data?.items ?? [])
-              .filter((item) => item.status === "manually_published" || item.status === "approved")
+              .filter((item) => item.status === "manually_published" || item.status === "published" || item.status === "approved")
               .map((item) => (
                 <option key={item._id} value={item._id}>
                   {item.platform} {item._id.slice(-6)}

@@ -17,3 +17,5 @@ export { TelegramNonce } from "@/models/TelegramNonce";
 export { ResearchSourceRegistry } from "@/models/ResearchSourceRegistry";
 export { Client } from "@/models/Client";
 export { IngestionRun } from "@/models/IngestionRun";
+export { SocialAccount } from "@/models/SocialAccount";
+export { Publication } from "@/models/Publication";

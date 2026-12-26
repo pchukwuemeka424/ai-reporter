@@ -6,9 +6,9 @@ The operating rule is fixed:
 
 1. AI researches, analyses, writes, fact-checks, and safety-reviews.
 2. Telegram delivers drafts for human approval.
-3. A human copies and publishes manually.
+3. An approved post can be scheduled and published. Nothing is published without human approval of that exact text.
 
-The system never publishes, schedules, or distributes content to Facebook, LinkedIn, or any other social network.
+Copy-and-mark-as-published remains available for any client without a connected page.
 
 ## Architecture
 
@@ -35,7 +35,7 @@ openssl rand -hex 32
 openssl rand -hex 32
 ```
 
-Use the first value for `AUTH_SECRET` / `CRON_SECRET` as needed, and a 64-character hex value for `ENCRYPTION_KEY`.
+Use the first value for `AUTH_SECRET`, and a 64-character hex value for `ENCRYPTION_KEY`.
 
 3. Start MongoDB and Redis, then install and seed:
 
@@ -68,7 +68,9 @@ npm run worker
 4. For production, set `TELEGRAM_WEBHOOK_URL` to `https://your-domain/api/telegram/webhook` and `TELEGRAM_WEBHOOK_SECRET`.
 5. Register the webhook with Telegram using the bot token and secret header `X-Telegram-Bot-Api-Secret-Token`.
 
-Each Facebook and LinkedIn draft is approved independently. Approved content becomes copy-ready in Content Studio.
+Each Facebook and LinkedIn draft is approved independently. After approval, a connected page can receive the post in the client's next free slot. Without a connected page, approved content stays copy-ready in Content Studio.
+
+LinkedIn and Meta developer access is required before automatic publishing can be used. Until those apps are approved, keep using manual posting.
 
 ## Production deployment
 
@@ -79,8 +81,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 Then:
 
 - Point DNS at the VPS and set `APP_DOMAIN` for Caddy HTTPS.
-- Install `docker/crontab` on the host, substituting `CRON_SECRET` and `APP_URL`.
-- Confirm `GET /api/health` and `GET /api/health/worker`.
+- Confirm `GET /api/health` and `GET /api/health/worker`. The worker runs each client's schedule.
 
 Web and worker containers restart independently. Redis uses append-only persistence. MongoDB Atlas remains external.
 
@@ -105,4 +106,5 @@ npm run build
 - Atlas Vector Search requires an Atlas cluster and index.
 - The administrator must supply OpenRouter, Telegram, and Atlas credentials.
 - Social metrics are entered manually after publication.
-- Publishing is always a human action outside this platform.
+- Automatic publishing needs LinkedIn and Meta app approval. Manual posting works without it.
+- Nothing is published without human approval of that exact text.

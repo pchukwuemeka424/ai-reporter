@@ -18,7 +18,7 @@ export async function GET(request: Request) {
         ResearchSource.countDocuments({ retrievedAt: { $gte: start } }),
         ContentDraft.countDocuments({ clientId, createdAt: { $gte: start } }),
         ContentDraft.countDocuments({ clientId, status: "pending_approval" }),
-        ContentDraft.countDocuments({ clientId, status: { $in: ["approved", "manually_published"] } }),
+        ContentDraft.countDocuments({ clientId, status: { $in: ["approved", "manually_published", "published"] } }),
         WorkflowRun.countDocuments({ clientId, status: "failed" }),
         ResearchSource.find().sort({ retrievedAt: -1 }).limit(8).lean(),
         AgentRun.find({ clientId }).sort({ createdAt: -1 }).limit(10).lean(),

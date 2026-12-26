@@ -101,7 +101,7 @@ async function sendHelp(chatId: string) {
       "CyberShield commands:",
       "/start /today /pending /approve /edit /regenerate /reject /calendar /status /help",
       "Use the inline buttons on each draft. Facebook and LinkedIn approvals are independent.",
-      "Approved content is never auto-published.",
+      "Nothing is published without human approval of that exact text.",
     ].join("\n"),
   );
 }

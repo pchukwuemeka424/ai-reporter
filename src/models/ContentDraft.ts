@@ -48,6 +48,7 @@ const contentDraftSchema = new Schema(
         "revision_requested",
         "regenerating",
         "manually_published",
+        "published",
       ],
       default: "generating",
       index: true,
@@ -57,6 +58,8 @@ const contentDraftSchema = new Schema(
     editorialNotes: { type: String, default: "" },
     researchDate: { type: Date, default: Date.now },
     approvedAt: { type: Date },
+    /** Hash of the exact text that was approved. Publishing refuses any other text. */
+    approvedContentHash: { type: String },
     approvedBy: { type: Schema.Types.ObjectId, ref: "User" },
     publishedAt: { type: Date },
     publishedPlatform: { type: String },

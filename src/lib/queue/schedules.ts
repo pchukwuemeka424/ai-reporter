@@ -1,6 +1,6 @@
 import { connectDatabase } from "@/lib/database/connection";
 import { logger } from "@/lib/logging/logger";
-import { getDailyQueue } from "@/lib/queue/queues";
+import { getDailyQueue, getPublishQueue } from "@/lib/queue/queues";
 import { Client } from "@/models/Client";
 
 const PREFIX = "client-";
@@ -43,5 +43,18 @@ export async function syncClientSchedules(): Promise<void> {
     }
   } catch (error) {
     logger.error({ err: error }, "Client schedules could not be synced");
+  }
+}
+
+/** Checks for due publications every 30 seconds. Each publish job runs once. */
+export async function syncPublishScheduler(): Promise<void> {
+  try {
+    await getPublishQueue().upsertJobScheduler(
+      "publish-tick",
+      { every: 30_000 },
+      { name: "publish-tick", data: { tick: true } },
+    );
+  } catch (error) {
+    logger.error({ err: error }, "Publish scheduler could not be synced");
   }
 }

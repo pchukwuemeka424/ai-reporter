@@ -1,11 +1,15 @@
 import { UserError } from "@/lib/errors";
 import { connectDatabase } from "@/lib/database/connection";
 import { canApplyDecision, nextStatusForDecision } from "@/lib/approvals/validation";
+import { composePostText, hashPostText } from "@/lib/content/post-text";
+import { logger } from "@/lib/logging/logger";
 import { ContentApproval } from "@/models/ContentApproval";
 import { ContentDraft } from "@/models/ContentDraft";
+import { Publication } from "@/models/Publication";
 import { TelegramNonce } from "@/models/TelegramNonce";
 import { writeAuditLog } from "@/services/audit/audit.service";
 import { reviseDraft } from "@/services/content/content.service";
+import { cancelPublicationForDraft, scheduleApprovedDraft } from "@/services/publishing/publish.service";
 import type { ApprovalDecision, DraftStatus } from "@/types";
 
 export async function applyApprovalDecision(input: {
@@ -89,11 +93,22 @@ export async function applyApprovalDecision(input: {
     draft.status = next;
     if (next === "approved") {
       draft.approvedAt = new Date();
+      draft.approvedContentHash = hashPostText(composePostText(draft));
       if (input.administratorId) {
         draft.approvedBy = input.administratorId as unknown as typeof draft.approvedBy;
       }
     }
     await draft.save();
+    if (next === "approved") {
+      try {
+        await scheduleApprovedDraft(String(draft._id), clientId);
+      } catch (error) {
+        logger.error({ err: error, draftId: String(draft._id) }, "Approved draft could not be scheduled");
+      }
+    }
+    if (next === "rejected") {
+      await cancelPublicationForDraft(String(draft._id));
+    }
   }
 
   await writeAuditLog({
@@ -120,6 +135,33 @@ export async function markManuallyPublished(input: {
   if (!draft) throw new UserError("Draft not found", 404);
   if (draft.status !== "approved" && draft.status !== "manually_published") {
     throw new UserError("Only approved content can be marked as manually published");
+  }
+  const publication = await Publication.findOne({ draftId: draft._id, clientId: input.clientId });
+  if (publication?.status === "publishing") {
+    throw new UserError("This draft is being published. Wait for the result before marking it.");
+  }
+  if (publication?.status === "published" || publication?.status === "needs_attention") {
+    throw new UserError("Check the publication record before marking this draft as published");
+  }
+  const contentHash = draft.approvedContentHash || hashPostText(composePostText(draft));
+  if (publication) {
+    publication.status = "published";
+    publication.method = "manual";
+    publication.publishedAt = input.publishedAt;
+    publication.contentHash = contentHash;
+    publication.error = undefined;
+    await publication.save();
+  } else {
+    await Publication.create({
+      clientId: input.clientId,
+      draftId: draft._id,
+      platform: draft.platform,
+      scheduledFor: input.publishedAt,
+      status: "published",
+      method: "manual",
+      contentHash,
+      publishedAt: input.publishedAt,
+    });
   }
   draft.status = "manually_published";
   draft.publishedAt = input.publishedAt;

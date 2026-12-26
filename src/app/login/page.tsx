@@ -35,7 +35,7 @@ function LoginForm() {
   return (
     <Card className="w-full max-w-md">
       <h1 className="text-2xl font-semibold text-[#0f2744]">CyberShield Intelligence</h1>
-      <p className="mt-2 text-sm text-[#5b6b7c]">Administrator sign in. Publishing remains manual.</p>
+      <p className="mt-2 text-sm text-[#5b6b7c]">Administrator sign in. Nothing is published without human approval.</p>
       <form className="mt-6 space-y-4" onSubmit={onSubmit}>
         <label className="block text-sm">
           Email
