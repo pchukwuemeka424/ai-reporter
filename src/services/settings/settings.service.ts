@@ -31,10 +31,7 @@ export async function ensureDefaults(): Promise<void> {
         factCheckingModel: env.DEFAULT_MODEL,
         editorialModel: env.DEFAULT_MODEL,
         fallbackModel: env.FALLBACK_MODEL,
-        embeddingModel: env.EMBEDDING_MODEL,
       },
-      telegramAuthorizedUserIds: env.telegramAuthorizedUserIds,
-      researchSources: RESEARCH_SOURCES.map((source) => ({ ...source })),
     });
   }
 

@@ -1,7 +1,7 @@
 import { AgentRun } from "@/models/AgentRun";
 import { completeJson } from "@/lib/llm/client";
 import { logger } from "@/lib/logging/logger";
-import type { AgentName, LlmRole, TokenUsage } from "@/types";
+import type { AgentName, LlmRole } from "@/types";
 import type { LlmCompletionResult } from "@/lib/llm/types";
 
 export async function runTrackedAgent<T>(options: {
@@ -62,8 +62,4 @@ export async function runTrackedAgent<T>(options: {
     );
     throw error;
   }
-}
-
-export function emptyUsage(): TokenUsage {
-  return { promptTokens: 0, completionTokens: 0, totalTokens: 0 };
 }

@@ -39,14 +39,6 @@ async function main() {
     }
   });
 
-  const researchWorker = new Worker(
-    QUEUE_NAMES.research,
-    async (job) => {
-      logger.info({ jobId: job.id }, "Research ingestion job received");
-    },
-    { connection },
-  );
-
   const contentWorker = new Worker(
     QUEUE_NAMES.content,
     async (job) => {
@@ -72,7 +64,7 @@ async function main() {
   }
 
   const shutdown = async () => {
-    await Promise.all([dailyWorker.close(), researchWorker.close(), contentWorker.close()]);
+    await Promise.all([dailyWorker.close(), contentWorker.close()]);
     process.exit(0);
   };
   process.on("SIGINT", shutdown);

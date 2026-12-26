@@ -4,6 +4,8 @@ const nextConfig: NextConfig = {
   reactStrictMode: true,
   poweredByHeader: false,
   serverExternalPackages: [
+    "@langchain/core",
+    "@langchain/langgraph",
     "mongoose",
     "mongodb",
     "ioredis",
@@ -14,7 +16,6 @@ const nextConfig: NextConfig = {
     "pdf-parse",
     "mammoth",
     "bcryptjs",
-    "ws",
   ],
   experimental: {
     serverActions: {

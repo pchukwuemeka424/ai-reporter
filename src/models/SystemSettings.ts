@@ -24,7 +24,6 @@ const systemSettingsSchema = new Schema(
       factCheckingModel: { type: String },
       editorialModel: { type: String },
       fallbackModel: { type: String },
-      embeddingModel: { type: String },
     },
     encryptedSecrets: {
       openrouterApiKey: String,
@@ -32,29 +31,10 @@ const systemSettingsSchema = new Schema(
       anthropicApiKey: String,
       telegramBotToken: String,
     },
-    telegramAuthorizedUserIds: { type: [String], default: [] },
-    notificationsEnabled: { type: Boolean, default: true },
     rag: {
       chunkSize: { type: Number, default: 900 },
       chunkOverlap: { type: Number, default: 150 },
       topK: { type: Number, default: 6 },
-    },
-    researchSources: {
-      type: [
-        new Schema(
-          {
-            key: String,
-            name: String,
-            publisher: String,
-            type: String,
-            url: String,
-            reliability: String,
-            enabled: Boolean,
-          },
-          { _id: false },
-        ),
-      ],
-      default: [],
     },
   },
   { timestamps: true, collection: "system_settings" },

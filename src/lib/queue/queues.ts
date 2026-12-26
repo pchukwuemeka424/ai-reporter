@@ -3,7 +3,6 @@ import { getRedis } from "@/lib/redis/client";
 
 export const QUEUE_NAMES = {
   daily: "daily-content",
-  research: "research-ingestion",
   content: "content-revision",
   deadLetter: "dead-letter",
 } as const;
@@ -21,10 +20,6 @@ function connection() {
 
 export function getDailyQueue(): Queue {
   return new Queue(QUEUE_NAMES.daily, { connection: connection(), defaultJobOptions });
-}
-
-export function getResearchQueue(): Queue {
-  return new Queue(QUEUE_NAMES.research, { connection: connection(), defaultJobOptions });
 }
 
 export function getContentQueue(): Queue {

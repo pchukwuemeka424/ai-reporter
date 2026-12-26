@@ -32,7 +32,6 @@ const envSchema = z.object({
   TELEGRAM_BOT_TOKEN: optionalString,
   TELEGRAM_AUTHORIZED_USER_IDS: z.string().optional().default(""),
   TELEGRAM_WEBHOOK_SECRET: optionalString,
-  TELEGRAM_WEBHOOK_URL: optionalString,
   TELEGRAM_POLLING: z
     .string()
     .optional()
@@ -60,7 +59,6 @@ const envSchema = z.object({
   MAX_REVISION_ATTEMPTS: z.coerce.number().int().min(1).max(6).default(APP_DEFAULTS.maxRevisionAttempts),
   WORKFLOW_TIMEOUT_MS: z.coerce.number().int().positive().default(APP_DEFAULTS.workflowTimeoutMs),
   MAX_UPLOAD_BYTES: z.coerce.number().int().positive().default(10 * 1024 * 1024),
-  UPLOAD_DIR: z.string().default("./uploads"),
 });
 
 export type AppEnv = z.infer<typeof envSchema> & {
