@@ -1,6 +1,6 @@
 # CyberShield Intelligence
 
-AI-powered cybersecurity research, intelligence, and editorial automation for Facebook and LinkedIn.
+Agency tool for verified cybersecurity posts. One dashboard runs many client brands on Facebook and LinkedIn.
 
 The operating rule is fixed:
 
@@ -16,7 +16,7 @@ Copy-and-mark-as-published remains available for any client without a connected 
 - Application services for research, content, approvals, RAG, and settings
 - LangGraph.js daily and revision workflows with nine specialised agents
 - MongoDB Atlas for operational data and Vector Search
-- Redis + BullMQ workers for the daily job
+- Redis + BullMQ workers for each client's daily job, queued revisions, and scheduled publishing
 - Telegram Bot API for private editorial approval
 - OpenRouter as the default LLM provider, with OpenAI, Anthropic, and Ollama adapters
 
@@ -70,7 +70,9 @@ npm run worker
 
 Each Facebook and LinkedIn draft is approved independently. After approval, a connected page can receive the post in the client's next free slot. Without a connected page, approved content stays copy-ready in Content Studio.
 
-LinkedIn and Meta developer access is required before automatic publishing can be used. Until those apps are approved, keep using manual posting.
+A client can also approve one draft through a private sign-off link that expires after 7 days. Editing approved text sends it back for approval.
+
+LinkedIn and Meta developer access is required before automatic publishing can be used. Until those apps are approved, keep using manual posting. Apply early: approval is up to those networks and may be refused.
 
 ## Production deployment
 
@@ -81,7 +83,7 @@ docker compose -f docker/docker-compose.yml up -d --build
 Then:
 
 - Point DNS at the VPS and set `APP_DOMAIN` for Caddy HTTPS.
-- Confirm `GET /api/health` and `GET /api/health/worker`. The worker runs each client's schedule.
+- Confirm `GET /api/health` and `GET /api/health/worker`. The worker health check fails if the worker heartbeat stops. The worker runs each client's schedule and the publish queue.
 
 Web and worker containers restart independently. Redis uses append-only persistence. MongoDB Atlas remains external.
 
@@ -99,6 +101,8 @@ npm run lint
 npm test
 npm run build
 ```
+
+GitHub Actions runs the same checks when a remote is configured. This checkout has no git remote, so CI cannot run until one is added.
 
 ## Known limitations
 
