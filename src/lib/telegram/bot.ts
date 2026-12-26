@@ -12,6 +12,39 @@ import type { ApprovalDecision } from "@/types";
 
 const pendingEdits = new Map<string, string>();
 
+async function rememberEdit(userId: string, draftId: string) {
+  pendingEdits.set(userId, draftId);
+  try {
+    const { getRedis } = await import("@/lib/redis/client");
+    await getRedis().set(`telegram:edit:${userId}`, draftId, "EX", 60 * 60);
+  } catch (error) {
+    logger.error({ err: error }, "Could not store the pending Telegram edit in Redis");
+  }
+}
+
+async function takeEdit(userId: string): Promise<string | undefined> {
+  const local = pendingEdits.get(userId);
+  pendingEdits.delete(userId);
+  try {
+    const { getRedis } = await import("@/lib/redis/client");
+    const stored = await getRedis().get(`telegram:edit:${userId}`);
+    if (stored) await getRedis().del(`telegram:edit:${userId}`);
+    return stored ?? local;
+  } catch {
+    return local;
+  }
+}
+
+async function hasEdit(userId: string): Promise<boolean> {
+  if (pendingEdits.has(userId)) return true;
+  try {
+    const { getRedis } = await import("@/lib/redis/client");
+    return Boolean(await getRedis().get(`telegram:edit:${userId}`));
+  } catch {
+    return false;
+  }
+}
+
 function isAgency(userId: string) {
   return getEnv().telegramAuthorizedUserIds.includes(userId);
 }
@@ -151,16 +184,23 @@ export async function handleTelegramUpdate(update: {
         .join("\n");
       await notifyAdministrator(userId, sources || "No sources stored for this draft.");
     } else if (parsed.action === "edit") {
-      pendingEdits.set(userId, parsed.draftId);
+      await rememberEdit(userId, parsed.draftId);
       await notifyAdministrator(userId, "Send the revision instructions for this draft as your next message.");
     } else {
       await applyApprovalDecision({
         draftId: parsed.draftId,
         decision: parsed.action as ApprovalDecision,
         telegramUserId: userId,
+        telegramChatId: userId,
         nonce: parsed.nonce,
       });
-      await notifyAdministrator(userId, `Recorded ${parsed.action} for draft ${parsed.draftId}.`);
+      const queued = parsed.action === "edit" || parsed.action === "regenerate";
+      await notifyAdministrator(
+        userId,
+        queued
+          ? "Revision queued. The new draft will arrive when it is ready."
+          : `Recorded ${parsed.action} for draft ${parsed.draftId}.`,
+      );
     }
 
     await telegramApi("answerCallbackQuery", { callback_query_id: update.callback_query.id });
@@ -176,26 +216,23 @@ export async function handleTelegramUpdate(update: {
     return;
   }
 
-  if (pendingEdits.has(userId) && !message.text.startsWith("/")) {
-    const draftId = pendingEdits.get(userId)!;
-    pendingEdits.delete(userId);
+  if ((await hasEdit(userId)) && !message.text.startsWith("/")) {
+    const draftId = await takeEdit(userId);
+    if (!draftId) return;
     const draft = await ContentDraft.findById(draftId);
     if (!draft || !(await canApproveClient(userId, draft.clientId))) {
       await notifyAdministrator(chatId, "This draft belongs to another client.");
       return;
     }
-    const revised = await applyApprovalDecision({
+    await applyApprovalDecision({
       draftId,
       clientId: String(draft.clientId),
       decision: "edit",
       telegramUserId: userId,
+      telegramChatId: chatId,
       notes: message.text,
     });
-    if (revised && "status" in revised && revised.status === "pending_approval") {
-      await sendDraftForApproval(String(revised._id), chatId);
-    } else {
-      await notifyAdministrator(chatId, "Revision completed but did not pass fact-check, safety, or quality gates.");
-    }
+    await notifyAdministrator(chatId, "Revision queued. The new draft will arrive when it is ready.");
     return;
   }
 

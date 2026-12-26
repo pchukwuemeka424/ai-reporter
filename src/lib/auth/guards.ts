@@ -1,5 +1,7 @@
 import { auth } from "@/lib/auth/auth";
+import { connectDatabase } from "@/lib/database/connection";
 import { UserError } from "@/lib/errors";
+import { User } from "@/models/User";
 import type { SessionUser, UserRole } from "@/types";
 
 export class AuthError extends UserError {
@@ -14,11 +16,16 @@ export async function requireSession(): Promise<SessionUser> {
   if (!session?.user?.id) {
     throw new AuthError("Authentication required", 401);
   }
+  await connectDatabase();
+  const account = await User.findById(session.user.id).lean();
+  if (!account?.isActive) {
+    throw new AuthError("Authentication required", 401);
+  }
   return {
-    id: session.user.id,
-    email: session.user.email,
-    name: session.user.name,
-    role: session.user.role,
+    id: String(account._id),
+    email: account.email,
+    name: account.name,
+    role: account.role as UserRole,
   };
 }
 

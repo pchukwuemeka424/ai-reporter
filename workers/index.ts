@@ -9,6 +9,8 @@ import { logger } from "../src/lib/logging/logger";
 import { enqueueDailyWorkflow, runDailyWorkflow } from "../src/workflows/daily-content/run";
 import { pollTelegramUpdates } from "../src/lib/telegram/bot";
 import { ensureDefaults } from "../src/services/settings/settings.service";
+import { beatWorkerHeartbeat } from "../src/lib/queue/heartbeat";
+import { runRevisionJob } from "../src/services/approvals/revision-job";
 import {
   findDuePublications,
   publishDuePublication,
@@ -51,10 +53,19 @@ async function main() {
   const contentWorker = new Worker(
     QUEUE_NAMES.content,
     async (job) => {
-      logger.info({ jobId: job.id }, "Content revision job received");
+      await runRevisionJob(job.data);
     },
-    { connection },
+    { connection, concurrency: 2 },
   );
+
+  contentWorker.on("failed", (job, error) => {
+    logger.error({ err: error, jobId: job?.id }, "Content revision job failed");
+  });
+
+  await beatWorkerHeartbeat();
+  const heartbeat = setInterval(() => {
+    void beatWorkerHeartbeat().catch((error) => logger.error({ err: error }, "Worker heartbeat failed"));
+  }, 15_000);
 
   const publishWorker = new Worker(
     QUEUE_NAMES.publish,
@@ -96,6 +107,7 @@ async function main() {
   }
 
   const shutdown = async () => {
+    clearInterval(heartbeat);
     await Promise.all([dailyWorker.close(), contentWorker.close(), publishWorker.close()]);
     process.exit(0);
   };

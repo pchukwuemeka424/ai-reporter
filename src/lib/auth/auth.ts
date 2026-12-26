@@ -3,6 +3,7 @@ import Credentials from "next-auth/providers/credentials";
 import { connectDatabase } from "@/lib/database/connection";
 import { User } from "@/models/User";
 import { verifyPassword } from "@/lib/auth/password";
+import { rateLimit } from "@/lib/security/rate-limit";
 import { getEnv } from "@/config/env";
 import type { UserRole } from "@/types";
 
@@ -49,6 +50,11 @@ export const { handlers, auth, signIn, signOut } = NextAuth({
         const email = typeof credentials?.email === "string" ? credentials.email.toLowerCase() : "";
         const password = typeof credentials?.password === "string" ? credentials.password : "";
         if (!email || !password) {
+          return null;
+        }
+
+        const limited = await rateLimit({ key: `login:${email}`, limit: 8, windowSeconds: 15 * 60 });
+        if (!limited.allowed) {
           return null;
         }
 

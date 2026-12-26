@@ -15,28 +15,48 @@ const defaultJobOptions: JobsOptions = {
   removeOnFail: 200,
 };
 
+const globalCache = globalThis as typeof globalThis & {
+  cybershieldQueues?: Partial<Record<keyof typeof QUEUE_NAMES, Queue>>;
+};
+
+function queues() {
+  globalCache.cybershieldQueues ??= {};
+  return globalCache.cybershieldQueues;
+}
+
 function connection() {
   return getRedis();
 }
 
 export function getDailyQueue(): Queue {
-  return new Queue(QUEUE_NAMES.daily, { connection: connection(), defaultJobOptions });
+  const cache = queues();
+  cache.daily ??= new Queue(QUEUE_NAMES.daily, { connection: connection(), defaultJobOptions });
+  return cache.daily;
 }
 
 export function getContentQueue(): Queue {
-  return new Queue(QUEUE_NAMES.content, { connection: connection(), defaultJobOptions });
-}
-
-export function getPublishQueue(): Queue {
-  return new Queue(QUEUE_NAMES.publish, {
+  const cache = queues();
+  cache.content ??= new Queue(QUEUE_NAMES.content, {
     connection: connection(),
     defaultJobOptions: { attempts: 1, removeOnComplete: 100, removeOnFail: 200 },
   });
+  return cache.content;
+}
+
+export function getPublishQueue(): Queue {
+  const cache = queues();
+  cache.publish ??= new Queue(QUEUE_NAMES.publish, {
+    connection: connection(),
+    defaultJobOptions: { attempts: 1, removeOnComplete: 100, removeOnFail: 200 },
+  });
+  return cache.publish;
 }
 
 export function getDeadLetterQueue(): Queue {
-  return new Queue(QUEUE_NAMES.deadLetter, {
+  const cache = queues();
+  cache.deadLetter ??= new Queue(QUEUE_NAMES.deadLetter, {
     connection: connection(),
     defaultJobOptions: { removeOnComplete: 200, removeOnFail: 200 },
   });
+  return cache.deadLetter;
 }

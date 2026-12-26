@@ -8,7 +8,7 @@ import { ContentDraft } from "@/models/ContentDraft";
 import { Publication } from "@/models/Publication";
 import { TelegramNonce } from "@/models/TelegramNonce";
 import { writeAuditLog } from "@/services/audit/audit.service";
-import { reviseDraft } from "@/services/content/content.service";
+import { getContentQueue } from "@/lib/queue/queues";
 import { cancelPublicationForDraft, scheduleApprovedDraft } from "@/services/publishing/publish.service";
 import type { ApprovalDecision, DraftStatus } from "@/types";
 
@@ -18,6 +18,7 @@ export async function applyApprovalDecision(input: {
   decision: ApprovalDecision;
   administratorId?: string;
   telegramUserId?: string;
+  telegramChatId?: string;
   notes?: string;
   nonce?: string;
 }) {
@@ -70,14 +71,25 @@ export async function applyApprovalDecision(input: {
       (input.decision === "regenerate"
         ? "Generate an alternative version while preserving verified facts."
         : "Revise the post according to editorial judgement.");
-    const revised = await reviseDraft({
-      clientId,
-      draftId: String(draft._id),
-      instructions,
-      workflowRunId: String(draft.workflowRunId ?? crypto.randomUUID()),
-      administratorId: input.administratorId,
-      telegramUserId: input.telegramUserId,
-    });
+    const previousStatus = draft.status;
+    draft.status = input.decision === "edit" ? "revision_requested" : "regenerating";
+    await draft.save();
+    try {
+      await getContentQueue().add("revise", {
+        clientId,
+        draftId: String(draft._id),
+        decision: input.decision,
+        instructions,
+        previousStatus,
+        administratorId: input.administratorId,
+        telegramUserId: input.telegramUserId,
+        telegramChatId: input.telegramChatId,
+      });
+    } catch (error) {
+      draft.status = previousStatus;
+      await draft.save();
+      throw error;
+    }
     await writeAuditLog({
       actorId: input.administratorId,
       actorType: input.telegramUserId ? "telegram" : "user",
@@ -85,7 +97,7 @@ export async function applyApprovalDecision(input: {
       resourceType: "content_draft",
       resourceId: String(draft._id),
     });
-    return revised;
+    return draft;
   }
 
   const next = nextStatusForDecision(input.decision);

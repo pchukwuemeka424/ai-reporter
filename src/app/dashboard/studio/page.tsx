@@ -264,7 +264,7 @@ export default function StudioPage() {
                       disabled={action.pending !== null}
                       onClick={() => {
                         const notes = window.prompt("What should change?");
-                        if (notes) decide("edit", { decision: "edit", notes }, "New version created.");
+                        if (notes) decide("edit", { decision: "edit", notes }, "Revision queued.");
                       }}
                     >
                       {action.pending === "edit" ? "Rewriting…" : "Edit"}
@@ -272,7 +272,7 @@ export default function StudioPage() {
                     <Button
                       variant="secondary"
                       disabled={action.pending !== null}
-                      onClick={() => decide("regenerate", { decision: "regenerate" }, "New version created.")}
+                      onClick={() => decide("regenerate", { decision: "regenerate" }, "Revision queued.")}
                     >
                       {action.pending === "regenerate" ? "Regenerating…" : "Regenerate"}
                     </Button>

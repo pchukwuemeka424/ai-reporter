@@ -3,6 +3,7 @@
 import { FormEvent, Suspense, useState } from "react";
 import { signIn } from "next-auth/react";
 import { useRouter, useSearchParams } from "next/navigation";
+import { safeCallbackUrl } from "@/lib/auth/callback-url";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
@@ -29,7 +30,7 @@ function LoginForm() {
       setError("Invalid email or password");
       return;
     }
-    router.push(params.get("callbackUrl") || "/dashboard");
+    router.push(safeCallbackUrl(params.get("callbackUrl")));
   }
 
   return (
