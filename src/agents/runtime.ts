@@ -1,5 +1,6 @@
 import { AgentRun } from "@/models/AgentRun";
 import { completeJson } from "@/lib/llm/client";
+import { estimateCostUsd } from "@/lib/llm/cost";
 import { logger } from "@/lib/logging/logger";
 import type { AgentName, LlmRole } from "@/types";
 import type { LlmCompletionResult } from "@/lib/llm/types";
@@ -40,6 +41,7 @@ export async function runTrackedAgent<T>(options: {
           model: result.raw.model,
           provider: result.raw.provider,
           tokenUsage: result.raw.usage,
+          estimatedCostUsd: estimateCostUsd(result.raw.model, result.raw.usage),
           outputSummary: JSON.stringify(result.data).slice(0, 500),
         },
       },

@@ -175,6 +175,22 @@ export async function sweepStuckPublications(now = new Date()) {
   );
 }
 
+export async function reschedulePublication(input: { clientId: string; publicationId: string; scheduledFor: Date }) {
+  await connectDatabase();
+  if (input.scheduledFor.getTime() < Date.now() + 60_000) {
+    throw new UserError("Choose a time at least one minute from now");
+  }
+  const publication = await Publication.findOne({
+    _id: input.publicationId,
+    clientId: input.clientId,
+    status: "scheduled",
+  });
+  if (!publication) throw new UserError("Only a scheduled post can be moved", 404);
+  publication.scheduledFor = input.scheduledFor;
+  await publication.save();
+  return publication;
+}
+
 export async function resolvePublication(input: {
   clientId: string;
   publicationId: string;

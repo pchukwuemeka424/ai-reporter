@@ -19,3 +19,4 @@ export { Client } from "@/models/Client";
 export { IngestionRun } from "@/models/IngestionRun";
 export { SocialAccount } from "@/models/SocialAccount";
 export { Publication } from "@/models/Publication";
+export { SignOffLink } from "@/models/SignOffLink";

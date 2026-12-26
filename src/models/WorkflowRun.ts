@@ -36,6 +36,7 @@ const workflowRunSchema = new Schema(
     topicIds: [{ type: Schema.Types.ObjectId, ref: "Topic" }],
     draftIds: [{ type: Schema.Types.ObjectId, ref: "ContentDraft" }],
     error: { type: String },
+    estimatedCostUsd: { type: Number, default: 0 },
     correlationId: { type: String, index: true },
     triggeredBy: { type: String, default: "cron" },
   },

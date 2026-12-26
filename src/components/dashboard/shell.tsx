@@ -8,6 +8,7 @@ import {
   BookOpen,
   CalendarDays,
   ChartColumn,
+  ClipboardList,
   FileText,
   LayoutDashboard,
   Search,
@@ -26,6 +27,7 @@ const NAV = [
   { href: "/dashboard/agents", label: "Agent Monitor", icon: Activity },
   { href: "/dashboard/knowledge", label: "Knowledge Base", icon: BookOpen },
   { href: "/dashboard/analytics", label: "Analytics", icon: ChartColumn },
+  { href: "/dashboard/reports", label: "Reports", icon: ClipboardList },
   { href: "/dashboard/clients", label: "Clients", icon: Users },
   { href: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
@@ -36,7 +38,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen bg-[#f6f7f9] text-[#0f2744]">
-      <aside className="hidden h-screen w-64 shrink-0 border-r border-[#d9e0e8] bg-white md:sticky md:top-0 md:flex md:flex-col">
+      <aside className="hidden h-screen w-64 shrink-0 border-r border-[#d9e0e8] bg-white md:sticky md:top-0 md:flex md:flex-col print:hidden">
         <div className="flex items-center gap-2 border-b border-[#d9e0e8] px-5 py-5">
           <Shield className="h-5 w-5" />
           <div>
@@ -87,7 +89,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
         </button>
       </aside>
       <div className="flex min-w-0 flex-1 flex-col">
-        <header className="border-b border-[#d9e0e8] bg-white px-4 py-4 md:px-8">
+        <header className="border-b border-[#d9e0e8] bg-white px-4 py-4 md:px-8 print:hidden">
           <div className="flex items-center justify-between gap-3">
             <div className="text-sm text-[#5b6b7c]">Human-controlled editorial operations</div>
             <select

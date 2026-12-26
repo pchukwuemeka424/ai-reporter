@@ -15,6 +15,7 @@ function usageFrom(input?: {
   total_tokens?: number;
   input_tokens?: number;
   output_tokens?: number;
+  cost?: number;
 }): TokenUsage {
   const promptTokens = input?.prompt_tokens ?? input?.input_tokens ?? 0;
   const completionTokens = input?.completion_tokens ?? input?.output_tokens ?? 0;
@@ -22,6 +23,7 @@ function usageFrom(input?: {
     promptTokens,
     completionTokens,
     totalTokens: input?.total_tokens ?? promptTokens + completionTokens,
+    ...(typeof input?.cost === "number" ? { costUsd: input.cost } : {}),
   };
 }
 

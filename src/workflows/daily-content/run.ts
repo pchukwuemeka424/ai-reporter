@@ -20,6 +20,7 @@ import {
 import { generateDraftsForTopic } from "@/services/content/content.service";
 import { ensureDailyIngestion } from "@/services/research/ingestion.service";
 import { ensureDefaults } from "@/services/settings/settings.service";
+import { recordWorkflowCost } from "@/services/costs/cost.service";
 import { notifyAdministrator, sendDraftForApproval } from "@/lib/telegram/bot";
 
 const MAX_REPLACEMENTS = 4;
@@ -174,6 +175,7 @@ export async function runDailyWorkflow(jobId: string) {
     workflow.status = "completed";
     workflow.completedAt = new Date();
     workflow.currentStage = "completed";
+    workflow.estimatedCostUsd = await recordWorkflowCost(String(workflow._id));
     await workflow.save();
 
     job.status = "completed";
@@ -186,6 +188,7 @@ export async function runDailyWorkflow(jobId: string) {
     workflow.status = "failed";
     workflow.error = message;
     workflow.completedAt = new Date();
+    workflow.estimatedCostUsd = await recordWorkflowCost(String(workflow._id)).catch(() => 0);
     await workflow.save();
     job.status = job.retryCount >= 2 ? "dead_letter" : "failed";
     job.error = message;

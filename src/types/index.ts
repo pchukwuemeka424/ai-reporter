@@ -61,6 +61,8 @@ export interface TokenUsage {
   promptTokens: number;
   completionTokens: number;
   totalTokens: number;
+  /** Present when the provider reports the charge for this call. */
+  costUsd?: number;
 }
 
 export interface QualityScores {

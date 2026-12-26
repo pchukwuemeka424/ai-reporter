@@ -27,6 +27,15 @@ export default function AnalyticsPage() {
         }>;
       }>(withClientId("/api/analytics", clientId)),
   });
+  const month = new Date().toISOString().slice(0, 7);
+  const cost = useQuery({
+    queryKey: ["report-cost", clientId, month],
+    enabled: Boolean(clientId),
+    queryFn: () =>
+      apiGet<{ aiCostUsd: number; monthlyFee: number; marginUsd: number }>(
+        withClientId(`/api/reports/monthly?month=${month}`, clientId),
+      ),
+  });
   const drafts = useQuery({
     queryKey: ["published-drafts", clientId],
     enabled: Boolean(clientId),
@@ -58,7 +67,16 @@ export default function AnalyticsPage() {
   return (
     <div className="space-y-6">
       <h1 className="text-2xl font-semibold">Analytics</h1>
-      <ErrorNote error={query.error ?? action.error} />
+      <ErrorNote error={query.error ?? action.error ?? cost.error} />
+      {cost.data ? (
+        <Card>
+          <CardTitle>This month</CardTitle>
+          <p className="mt-2 text-sm">
+            AI cost ${cost.data.aiCostUsd.toFixed(2)} · Fee ${cost.data.monthlyFee.toFixed(2)} · Margin $
+            {cost.data.marginUsd.toFixed(2)}
+          </p>
+        </Card>
+      ) : null}
       <Card>
         <CardTitle>Record manually published metrics</CardTitle>
         <form className="mt-3 grid gap-3 md:grid-cols-3" onSubmit={onSubmit}>

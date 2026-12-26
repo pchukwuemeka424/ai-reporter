@@ -30,3 +30,21 @@ export async function POST(request: Request) {
     { mutate: true },
   );
 }
+
+export async function PATCH(request: Request) {
+  return withClient(
+    request,
+    async (_user, client) => {
+      const body = z.object({ publicationId: z.string(), scheduledFor: z.string() }).parse(await request.json());
+      const { reschedulePublication } = await import("@/services/publishing/publish.service");
+      return jsonOk(
+        await reschedulePublication({
+          clientId: String(client._id),
+          publicationId: body.publicationId,
+          scheduledFor: new Date(body.scheduledFor),
+        }),
+      );
+    },
+    { mutate: true },
+  );
+}

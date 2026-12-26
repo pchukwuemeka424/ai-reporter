@@ -3,7 +3,8 @@ import { loadClientProfile, owned } from "@/lib/clients/scope";
 import { ContentDraft } from "@/models/ContentDraft";
 import { Topic } from "@/models/Topic";
 import { ResearchSource } from "@/models/ResearchSource";
-import { TopicRejectedError } from "@/lib/errors";
+import { TopicRejectedError, UserError } from "@/lib/errors";
+import { composePostText } from "@/lib/content/post-text";
 import { retrieveRelevantChunks } from "@/lib/rag/retrieve";
 import { evidenceFromChunks, loadTopicEvidence } from "@/services/topics/evidence.service";
 import { runDailyContentGraph } from "@/workflows/daily-content/graph";
@@ -218,4 +219,54 @@ export async function listDrafts(filters: {
 export async function getDraftForClient(clientId: string, draftId: string) {
   await connectDatabase();
   return owned(await ContentDraft.findOne({ _id: draftId, clientId }).populate("topicId").lean(), "Draft not found");
+}
+
+const EDITABLE = ["pending_approval", "approved", "fact_check_failed", "safety_failed", "quality_failed"];
+
+/** Saves a direct text edit. An approved draft goes back for approval of the new text. */
+export async function editDraftText(input: {
+  clientId: string;
+  draftId: string;
+  fullContent: string;
+  administratorId: string;
+}) {
+  await connectDatabase();
+  const draft = owned(await ContentDraft.findOne({ _id: input.draftId, clientId: input.clientId }), "Draft not found");
+  if (!EDITABLE.includes(draft.status)) {
+    throw new UserError("This draft can no longer be edited");
+  }
+  const next = composePostText({ fullContent: input.fullContent });
+  if (next.length < 40) throw new UserError("The post is too short");
+  if (next === composePostText(draft)) return draft;
+
+  await EditorialFeedback.create({
+    clientId: input.clientId,
+    draftId: draft._id,
+    originalContent: draft.fullContent,
+    revisionInstructions: "Direct text edit",
+    revisedContent: next,
+    administratorId: input.administratorId,
+    status: "completed",
+  });
+
+  const wasApproved = draft.status === "approved";
+  draft.fullContent = next;
+  if (wasApproved) {
+    draft.status = "pending_approval";
+    draft.approvedContentHash = undefined;
+    draft.approvedAt = undefined;
+    const { cancelPublicationForDraft } = await import("@/services/publishing/publish.service");
+    await cancelPublicationForDraft(String(draft._id));
+  }
+  await draft.save();
+  return draft;
+}
+
+export async function listDraftVersions(clientId: string, draftId: string) {
+  await connectDatabase();
+  const draft = owned(await ContentDraft.findOne({ _id: draftId, clientId }).lean(), "Draft not found");
+  return ContentDraft.find({ clientId, topicId: draft.topicId, platform: draft.platform })
+    .sort({ revisionNumber: 1 })
+    .select("revisionNumber status fullContent createdAt")
+    .lean();
 }

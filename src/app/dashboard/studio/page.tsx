@@ -21,6 +21,8 @@ interface Draft {
 }
 
 const FAILED = ["fact_check_failed", "safety_failed", "quality_failed"];
+const EDITABLE = ["pending_approval", "approved", ...FAILED];
+const LIMITS = { facebook: 63206, linkedin: 3000 };
 
 export default function StudioPage() {
   const { clientId } = useClient();
@@ -60,6 +62,16 @@ export default function StudioPage() {
   const failed = selected ? FAILED.includes(selected.status) : false;
   const pendingApproval = selected?.status === "pending_approval";
   const publication = (publications.data?.items ?? []).find((item) => String(item.draftId) === selected?._id);
+  const detail = useQuery({
+    queryKey: ["draft", clientId, selected?._id],
+    enabled: Boolean(clientId && selected?._id),
+    queryFn: () =>
+      apiGet<{
+        versions: Array<{ _id: string; revisionNumber: number; status: string; fullContent: string }>;
+      }>(withClientId(`/api/content/${selected!._id}`, clientId)),
+  });
+  const [editor, setEditor] = useState<{ id: string; text: string } | null>(null);
+  const text = editor && selected && editor.id === selected._id ? editor.text : (selected?.fullContent ?? "");
 
   function decide(name: string, body: Record<string, unknown>, done: string) {
     if (!selected) return;
@@ -136,7 +148,67 @@ export default function StudioPage() {
                   This draft did not pass its checks, so it cannot be approved yet. {selected.editorialNotes}
                 </p>
               ) : null}
-              <pre className="mt-4 whitespace-pre-wrap font-sans text-sm leading-6">{selected.fullContent}</pre>
+              {EDITABLE.includes(selected.status) ? (
+                <div className="mt-4 grid gap-4 lg:grid-cols-2">
+                  <label className="block text-sm">
+                    Edit post
+                    <textarea
+                      value={text}
+                      onChange={(event) => setEditor({ id: selected._id, text: event.target.value })}
+                      className="mt-1 min-h-64 w-full rounded-md border border-[#d9e0e8] px-3 py-2 text-sm leading-6"
+                    />
+                    <span className="mt-1 block text-xs text-[#5b6b7c]">
+                      {text.length} / {LIMITS[selected.platform]} characters
+                    </span>
+                  </label>
+                  <div>
+                    <div className="text-sm">{selected.platform} preview</div>
+                    <pre
+                      className={`mt-1 min-h-64 whitespace-pre-wrap rounded-md border p-3 font-sans text-sm leading-6 ${
+                        selected.platform === "linkedin" ? "border-[#c5d4e8] bg-[#f7fafc]" : "border-[#d9e0e8] bg-white"
+                      }`}
+                    >
+                      {text}
+                    </pre>
+                  </div>
+                </div>
+              ) : (
+                <pre className="mt-4 whitespace-pre-wrap font-sans text-sm leading-6">{selected.fullContent}</pre>
+              )}
+              {EDITABLE.includes(selected.status) ? (
+                <Button
+                  className="mt-3"
+                  variant="secondary"
+                  disabled={action.pending !== null || text === selected.fullContent}
+                  onClick={() =>
+                    void action.run("save-text", async () => {
+                      await apiSend(withClientId(`/api/content/${selected._id}`, clientId), "PATCH", { fullContent: text });
+                      setEditor(null);
+                      await query.refetch();
+                      await publications.refetch();
+                      await detail.refetch();
+                      return selected.status === "approved"
+                        ? "Saved. The edited text needs approval again."
+                        : "Saved.";
+                    })
+                  }
+                >
+                  Save text
+                </Button>
+              ) : null}
+              {(detail.data?.versions.length ?? 0) > 1 ? (
+                <div className="mt-4">
+                  <div className="text-sm font-medium">Version history</div>
+                  <ul className="mt-2 space-y-2 text-sm">
+                    {detail.data?.versions.map((version) => (
+                      <li key={version._id} className="rounded border border-[#d9e0e8] p-2">
+                        Revision {version.revisionNumber} · {version.status.replaceAll("_", " ")}
+                        <pre className="mt-1 whitespace-pre-wrap font-sans text-xs leading-5">{version.fullContent}</pre>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               <div className="mt-4 flex flex-wrap gap-2">
                 <Button variant="secondary" onClick={() => copy(selected.fullContent)}>
                   Copy full post
@@ -158,6 +230,24 @@ export default function StudioPage() {
                     onClick={() => decide("approve", { decision: "approve" }, "Approved.")}
                   >
                     {action.pending === "approve" ? "Approving…" : "Approve"}
+                  </Button>
+                ) : null}
+                {pendingApproval ? (
+                  <Button
+                    variant="secondary"
+                    disabled={action.pending !== null}
+                    onClick={() =>
+                      void action.run("signoff", async () => {
+                        const link = await apiSend<{ url: string }>(
+                          withClientId(`/api/content/${selected._id}/signoff`, clientId),
+                          "POST",
+                        );
+                        await navigator.clipboard.writeText(link.url);
+                        return "Sign-off link copied. It expires in 7 days.";
+                      })
+                    }
+                  >
+                    Copy client sign-off link
                   </Button>
                 ) : null}
                 {pendingApproval || failed ? (
