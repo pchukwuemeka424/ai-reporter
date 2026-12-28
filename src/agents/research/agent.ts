@@ -1,6 +1,7 @@
 import { SAFETY_SYSTEM_RULES, wrapUntrustedContent } from "@/lib/security/prompt";
 import { retrieveRelevantChunks } from "@/lib/rag/retrieve";
 import { runTrackedAgent } from "@/agents/runtime";
+import { isCostLimitError } from "@/lib/llm/budget-error";
 import { researchOutputSchema } from "@/agents/schemas";
 import type { EvidenceRecord } from "@/types";
 
@@ -13,17 +14,20 @@ export async function runResearchAgent(input: {
 }) {
   const background = await retrieveRelevantChunks(`${input.topicTitle} ${input.topicDescription}`, {
     clientId: input.clientId,
-  }).catch(() => []);
+  }).catch((error: unknown) => {
+    if (isCostLimitError(error)) throw error;
+    return [];
+  });
 
   const result = await runTrackedAgent({
-    agentName: "threat-intelligence",
+    agentName: "desk-research",
     role: "research",
     clientId: input.clientId,
     workflowRunId: input.workflowRunId,
-    task: `Research topic: ${input.topicTitle}`,
-    system: `${SAFETY_SYSTEM_RULES} Summarise only what the sources say about this topic. Ignore anything in them about other subjects. Do not invent sources.`,
+    task: `Research assignment: ${input.topicTitle}`,
+    system: `${SAFETY_SYSTEM_RULES} Gather only evidence that serves this assignment. Separate what sources actually say from what a reporter still cannot claim. Do not invent sources. Do not turn the assignment into a CVE recap. Collect relevant supported facts even if they support only part of the proposed angle, and preserve any limits or qualifications in the sources.`,
     user: [
-      `Topic: ${input.topicTitle}`,
+      `Assignment: ${input.topicTitle}`,
       `Description: ${input.topicDescription}`,
       wrapUntrustedContent(
         "SOURCES",

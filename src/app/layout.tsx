@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { Providers } from "@/components/providers";
+import { getAppName } from "@/services/settings/settings.service";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -13,15 +14,22 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
-export const metadata: Metadata = {
-  title: "CyberShield Intelligence",
-  description: "AI-powered cybersecurity research and editorial automation with human approval.",
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const title = await getAppName();
+  return {
+    title,
+    description: "Original AI-risk reporting for businesses, schools, and families, with human approval.",
+  };
+}
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}>
-      <body className="min-h-full">
+    <html
+      lang="en"
+      className={`${geistSans.variable} ${geistMono.variable} h-full antialiased`}
+      suppressHydrationWarning
+    >
+      <body className="min-h-full" suppressHydrationWarning>
         <Providers>{children}</Providers>
       </body>
     </html>

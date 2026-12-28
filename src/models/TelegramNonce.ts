@@ -6,6 +6,7 @@ const telegramNonceSchema = new Schema(
     draftId: { type: Schema.Types.ObjectId, ref: "ContentDraft", required: true },
     action: { type: String, required: true },
     telegramUserId: { type: String, required: true },
+    contentHash: { type: String },
     usedAt: { type: Date },
     expiresAt: { type: Date, required: true },
   },

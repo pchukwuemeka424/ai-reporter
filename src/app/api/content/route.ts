@@ -3,7 +3,7 @@ import { jsonOk } from "@/lib/api/http";
 import { listDrafts } from "@/services/content/content.service";
 
 export async function GET(request: Request) {
-  return withClient(request, async (_user, client) => {
+  return withClient(request, async (client) => {
     const url = new URL(request.url);
     return jsonOk(
       await listDrafts({

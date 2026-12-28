@@ -1,4 +1,5 @@
 import { sleep } from "@/lib/utils";
+import { isNonRetryableCostError } from "@/lib/llm/budget-error";
 
 export async function fetchWithTimeout(
   url: string,
@@ -24,6 +25,7 @@ export async function withRetry<T>(
     try {
       return await operation();
     } catch (error) {
+      if (isNonRetryableCostError(error)) throw error;
       lastError = error;
       if (attempt === retries) break;
       await sleep(500 * 2 ** attempt);

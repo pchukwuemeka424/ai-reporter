@@ -1,6 +1,14 @@
 import { getEnv } from "@/config/env";
-import { resolveProviderSecret } from "@/services/settings/settings.service";
+import {
+  getCustomLlmBaseUrl,
+  getSavedProvider,
+  resolveProviderSecret,
+} from "@/services/settings/settings.service";
+import { cheapInferenceBaseUrl } from "@/lib/llm/cheapinference";
+import { openRouterParameters } from "@/lib/llm/openrouter";
 import { fetchWithTimeout } from "@/lib/llm/http";
+import { ProviderCallError } from "@/lib/llm/budget-error";
+import { assertSafeUrl } from "@/lib/security/ssrf";
 import type {
   EmbeddingResult,
   LlmCompletionRequest,
@@ -27,6 +35,19 @@ function usageFrom(input?: {
   };
 }
 
+export function completionText(content: unknown): string {
+  if (typeof content === "string") return content.trim();
+  if (!Array.isArray(content)) return "";
+  return content
+    .map((part) => {
+      if (typeof part === "string") return part;
+      if (part && typeof part === "object" && "text" in part && typeof part.text === "string") return part.text;
+      return "";
+    })
+    .join("")
+    .trim();
+}
+
 async function openAiCompatibleComplete(options: {
   provider: LlmProviderName;
   baseUrl: string;
@@ -35,6 +56,9 @@ async function openAiCompatibleComplete(options: {
   request: LlmCompletionRequest;
   timeoutMs: number;
   extraHeaders?: Record<string, string>;
+  maxTokens?: number;
+  reasoningEffort?: "none" | "low" | "medium" | "high";
+  generationParameters?: Record<string, unknown>;
 }): Promise<LlmCompletionResult> {
   const started = Date.now();
   const headers: Record<string, string> = {
@@ -53,9 +77,10 @@ async function openAiCompatibleComplete(options: {
       body: JSON.stringify({
         model: options.model,
         messages: options.request.messages,
-        temperature: options.request.temperature ?? 0.3,
-        max_tokens: options.request.maxTokens ?? 1800,
+        ...(options.generationParameters ?? { temperature: options.request.temperature ?? 0.3 }),
+        max_tokens: options.request.maxTokens ?? options.maxTokens ?? 1800,
         response_format: options.request.json ? { type: "json_object" } : undefined,
+        ...(options.reasoningEffort ? { reasoning_effort: options.reasoningEffort } : {}),
       }),
     },
     options.timeoutMs,
@@ -63,18 +88,105 @@ async function openAiCompatibleComplete(options: {
 
   if (!response.ok) {
     const body = await response.text();
-    throw new Error(`${options.provider} completion failed (${response.status}): ${body.slice(0, 400)}`);
+    throw new ProviderCallError(`${options.provider} completion failed (${response.status}): ${body.slice(0, 400)}`, { status: response.status });
   }
 
   const payload = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
+    choices?: Array<{ finish_reason?: string; message?: { content?: unknown } }>;
     usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
     model?: string;
   };
 
-  const text = payload.choices?.[0]?.message?.content?.trim();
+  const text = completionText(payload.choices?.[0]?.message?.content);
   if (!text) {
-    throw new Error(`${options.provider} returned an empty completion`);
+    const finish = payload.choices?.[0]?.finish_reason;
+    throw new ProviderCallError(
+      `${options.provider} returned an empty completion${finish ? ` (${finish})` : ""}`,
+      { billed: true, ...(payload.usage ? { usage: usageFrom(payload.usage) } : {}) },
+    );
+  }
+
+  return {
+    text,
+    provider: options.provider,
+    model: payload.model ?? options.model,
+    usage: usageFrom(payload.usage),
+    latencyMs: Date.now() - started,
+  };
+}
+
+function isClaudeModel(model: string) {
+  return /(^|\/)claude/i.test(model);
+}
+
+async function assertCustomBaseUrl(baseUrl: string) {
+  try {
+    await assertSafeUrl(baseUrl);
+  } catch {
+    const parsed = new URL(baseUrl);
+    if (!["localhost", "127.0.0.1"].includes(parsed.hostname)) {
+      throw new Error("Custom provider URL is not allowed");
+    }
+  }
+}
+
+async function anthropicCompatibleComplete(options: {
+  provider: LlmProviderName;
+  url: string;
+  apiKey: string;
+  model: string;
+  request: LlmCompletionRequest;
+  timeoutMs: number;
+  auth: "anthropic" | "bearer";
+}): Promise<LlmCompletionResult> {
+  const started = Date.now();
+  const system = options.request.messages.filter((message) => message.role === "system").map((m) => m.content).join("\n");
+  const messages = options.request.messages
+    .filter((message) => message.role !== "system")
+    .map((message) => ({ role: message.role, content: message.content }));
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "anthropic-version": "2023-06-01",
+  };
+  if (options.auth === "bearer") {
+    headers.Authorization = `Bearer ${options.apiKey}`;
+  } else {
+    headers["x-api-key"] = options.apiKey;
+  }
+
+  const response = await fetchWithTimeout(
+    options.url,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: options.model,
+        max_tokens: options.request.maxTokens ?? 1800,
+        temperature: options.request.temperature ?? 0.3,
+        system: system || undefined,
+        messages,
+      }),
+    },
+    options.timeoutMs,
+  );
+
+  if (!response.ok) {
+    const body = await response.text();
+    throw new ProviderCallError(`${options.provider} completion failed (${response.status}): ${body.slice(0, 400)}`, { status: response.status });
+  }
+
+  const payload = (await response.json()) as {
+    content?: Array<{ text?: string }>;
+    usage?: { input_tokens?: number; output_tokens?: number };
+    model?: string;
+  };
+  const text = payload.content?.map((part) => part.text ?? "").join("").trim();
+  if (!text) {
+    throw new ProviderCallError(`${options.provider} returned an empty completion`, {
+      billed: true,
+      ...(payload.usage ? { usage: usageFrom(payload.usage) } : {}),
+    });
   }
 
   return {
@@ -108,6 +220,8 @@ export async function completeWithProvider(
         "HTTP-Referer": env.APP_URL,
         "X-Title": env.APP_NAME,
       },
+      maxTokens: 4096,
+      generationParameters: await openRouterParameters(env.OPENROUTER_BASE_URL, model, request.temperature),
     });
   }
 
@@ -134,59 +248,76 @@ export async function completeWithProvider(
     });
   }
 
-  const apiKey = await resolveProviderSecret("anthropic");
-  if (!apiKey) throw new Error("Anthropic API key is not configured");
-  const started = Date.now();
-  const system = request.messages.filter((message) => message.role === "system").map((m) => m.content).join("\n");
-  const messages = request.messages
-    .filter((message) => message.role !== "system")
-    .map((message) => ({ role: message.role, content: message.content }));
-
-  const response = await fetchWithTimeout(
-    `${env.ANTHROPIC_BASE_URL.replace(/\/$/, "")}/v1/messages`,
-    {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "x-api-key": apiKey,
-        "anthropic-version": "2023-06-01",
-      },
-      body: JSON.stringify({
+  if (provider === "cheapinference") {
+    const apiKey = await resolveProviderSecret("cheapinference");
+    if (!apiKey) throw new Error("CheapInference API key is not configured");
+    const cheapInferenceUrl = cheapInferenceBaseUrl(apiKey);
+    if (isClaudeModel(model)) {
+      return anthropicCompatibleComplete({
+        provider,
+        url: `${cheapInferenceUrl}/messages`,
+        apiKey,
         model,
-        max_tokens: request.maxTokens ?? 1800,
-        temperature: request.temperature ?? 0.3,
-        system: system || undefined,
-        messages,
-      }),
-    },
-    timeoutMs,
-  );
-
-  if (!response.ok) {
-    const body = await response.text();
-    throw new Error(`anthropic completion failed (${response.status}): ${body.slice(0, 400)}`);
+        request,
+        timeoutMs,
+        auth: "bearer",
+      });
+    }
+    return openAiCompatibleComplete({
+      provider,
+      baseUrl: cheapInferenceUrl,
+      apiKey,
+      model,
+      request,
+      timeoutMs,
+      maxTokens: 4096,
+      reasoningEffort: "none",
+    });
   }
 
-  const payload = (await response.json()) as {
-    content?: Array<{ text?: string }>;
-    usage?: { input_tokens?: number; output_tokens?: number };
-    model?: string;
-  };
-  const text = payload.content?.map((part) => part.text ?? "").join("").trim();
-  if (!text) throw new Error("anthropic returned an empty completion");
+  if (provider === "custom") {
+    const baseUrl = await getCustomLlmBaseUrl();
+    if (!baseUrl) throw new Error("Custom provider base URL is not configured");
+    await assertCustomBaseUrl(baseUrl);
+    const apiKey = await resolveProviderSecret("custom");
+    return openAiCompatibleComplete({
+      provider,
+      baseUrl,
+      apiKey,
+      model,
+      request,
+      timeoutMs,
+    });
+  }
 
-  return {
-    text,
+  const apiKey = await resolveProviderSecret("anthropic");
+  if (!apiKey) throw new Error("Anthropic API key is not configured");
+  return anthropicCompatibleComplete({
     provider: "anthropic",
-    model: payload.model ?? model,
-    usage: usageFrom(payload.usage),
-    latencyMs: Date.now() - started,
-  };
+    url: `${env.ANTHROPIC_BASE_URL.replace(/\/$/, "")}/v1/messages`,
+    apiKey,
+    model,
+    request,
+    timeoutMs,
+    auth: "anthropic",
+  });
+}
+
+export async function resolveEmbeddingProvider(): Promise<LlmProviderName> {
+  const saved = await getSavedProvider();
+  if (saved === "anthropic") {
+    if (await resolveProviderSecret("cheapinference")) return "cheapinference";
+    if (await resolveProviderSecret("openrouter")) return "openrouter";
+    if (await resolveProviderSecret("openai")) return "openai";
+    if (await getCustomLlmBaseUrl()) return "custom";
+    return "ollama";
+  }
+  return saved;
 }
 
 export async function embedWithProvider(texts: string[]): Promise<EmbeddingResult> {
   const env = getEnv();
-  const provider = env.EMBEDDING_PROVIDER;
+  const provider = await resolveEmbeddingProvider();
   const model = env.EMBEDDING_MODEL;
 
   if (provider === "ollama") {
@@ -202,7 +333,7 @@ export async function embedWithProvider(texts: string[]): Promise<EmbeddingResul
         env.LLM_TIMEOUT_MS,
       );
       if (!response.ok) {
-        throw new Error(`Ollama embedding failed (${response.status})`);
+        throw new ProviderCallError(`Ollama embedding failed (${response.status})`, { status: response.status });
       }
       const payload = (await response.json()) as { embedding?: number[] };
       if (!payload.embedding) throw new Error("Ollama embedding response was empty");
@@ -216,21 +347,38 @@ export async function embedWithProvider(texts: string[]): Promise<EmbeddingResul
     };
   }
 
+  if (provider === "custom") {
+    const customBase = await getCustomLlmBaseUrl();
+    if (!customBase) throw new Error("Custom provider base URL is not configured");
+    await assertCustomBaseUrl(customBase);
+  }
+
   const apiKey =
     provider === "openai"
       ? await resolveProviderSecret("openai")
-      : await resolveProviderSecret("openrouter");
-  if (!apiKey) {
+      : provider === "cheapinference"
+        ? await resolveProviderSecret("cheapinference")
+        : provider === "custom"
+          ? await resolveProviderSecret("custom")
+          : await resolveProviderSecret("openrouter");
+  if (!apiKey && provider !== "custom") {
     throw new Error(`${provider} embedding credentials are not configured`);
   }
-  const baseUrl = provider === "openai" ? env.OPENAI_BASE_URL : env.OPENROUTER_BASE_URL;
+  const baseUrl =
+    provider === "openai"
+      ? env.OPENAI_BASE_URL
+      : provider === "cheapinference"
+        ? cheapInferenceBaseUrl(apiKey)
+        : provider === "custom"
+          ? ((await getCustomLlmBaseUrl()) as string)
+          : env.OPENROUTER_BASE_URL;
   const response = await fetchWithTimeout(
     `${baseUrl.replace(/\/$/, "")}/embeddings`,
     {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
-        Authorization: `Bearer ${apiKey}`,
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
       },
       body: JSON.stringify({ model, input: texts }),
     },
@@ -238,7 +386,7 @@ export async function embedWithProvider(texts: string[]): Promise<EmbeddingResul
   );
   if (!response.ok) {
     const body = await response.text();
-    throw new Error(`${provider} embedding failed (${response.status}): ${body.slice(0, 400)}`);
+    throw new ProviderCallError(`${provider} embedding failed (${response.status}): ${body.slice(0, 400)}`, { status: response.status });
   }
   const payload = (await response.json()) as {
     data?: Array<{ embedding: number[]; index: number }>;
@@ -248,7 +396,10 @@ export async function embedWithProvider(texts: string[]): Promise<EmbeddingResul
     .sort((a, b) => a.index - b.index)
     .map((item) => item.embedding);
   if (vectors.length !== texts.length) {
-    throw new Error("Embedding provider returned an unexpected number of vectors");
+    throw new ProviderCallError("Embedding provider returned an unexpected number of vectors", {
+      billed: true,
+      ...(payload.usage ? { usage: usageFrom(payload.usage) } : {}),
+    });
   }
   return {
     vectors,

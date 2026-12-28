@@ -37,7 +37,7 @@ export async function migrateToClients(): Promise<{ clientId: string; created: b
   let client = await Client.findOne().sort({ createdAt: 1 });
   let created = false;
   if (!client) {
-    const name = "CyberShield";
+    const name = "AI Risk Desk";
     client = await Client.create({
       name,
       slug: slugify(name),

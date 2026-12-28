@@ -19,6 +19,8 @@ const cache: MongooseCache = globalCache.mongooseCache ?? {
 globalCache.mongooseCache = cache;
 
 export async function connectDatabase(): Promise<typeof mongoose> {
+  const { installChangeTracking } = await import("@/lib/live/events");
+  installChangeTracking();
   if (cache.conn) {
     return cache.conn;
   }

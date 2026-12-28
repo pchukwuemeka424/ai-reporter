@@ -1,5 +1,3 @@
-export type UserRole = "admin" | "editor";
-
 export type Platform = "facebook" | "linkedin";
 
 export type DraftStatus =
@@ -31,12 +29,15 @@ export type WorkflowStatus =
   | "cancelled";
 
 export type AgentName =
-  | "threat-intelligence"
+  | "assignment-editor"
+  | "topic-strategist"
+  | "desk-research"
   | "research-verification"
   | "risk-analysis"
-  | "content-strategy"
-  | "facebook-writer"
-  | "linkedin-writer"
+  | "editorial-standards"
+  | "professional-desk"
+  | "natural-voice"
+  | "copy-editor"
   | "fact-checker"
   | "safety-compliance"
   | "editorial-quality";
@@ -73,6 +74,10 @@ export interface QualityScores {
   clarity: number;
   sourceQuality: number;
   total: number;
+  /** Separate writing assessment out of 10. Older drafts do not have it. */
+  writingScore?: number;
+  grammarIssues?: string[];
+  writingIssues?: string[];
 }
 
 export interface TopicScoreBreakdown {
@@ -81,6 +86,16 @@ export interface TopicScoreBreakdown {
   significance: number;
   audienceInterest: number;
   evidence: number;
+  originality: number;
+  total: number;
+}
+
+/** The strategist's editorial estimates, not measured post performance. */
+export interface IdeaScores {
+  hookStrength: number;
+  discussionPotential: number;
+  audienceRelevance: number;
+  leadPotential: number;
   originality: number;
   total: number;
 }
@@ -113,13 +128,6 @@ export interface RetrievedChunk {
   sourceUrl?: string;
   publisher?: string;
   category?: string;
-}
-
-export interface SessionUser {
-  id: string;
-  email: string;
-  name: string;
-  role: UserRole;
 }
 
 /** Everything a run needs to know about the client it is writing for. */

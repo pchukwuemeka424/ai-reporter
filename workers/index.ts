@@ -1,6 +1,7 @@
 import "dotenv/config";
-import { Worker } from "bullmq";
-import { loadEnv, getEnv, hasTelegramConfig } from "../src/config/env";
+import { DelayedError, Worker, type Job } from "bullmq";
+import { loadEnv, getEnv } from "../src/config/env";
+import { hasLiveTelegramConfig } from "../src/services/settings/settings.service";
 import { connectDatabase } from "../src/lib/database/connection";
 import { getRedis } from "../src/lib/redis/client";
 import { QUEUE_NAMES, getDeadLetterQueue, getPublishQueue } from "../src/lib/queue/queues";
@@ -11,16 +12,34 @@ import { pollTelegramUpdates } from "../src/lib/telegram/bot";
 import { ensureDefaults } from "../src/services/settings/settings.service";
 import { beatWorkerHeartbeat } from "../src/lib/queue/heartbeat";
 import { runRevisionJob } from "../src/services/approvals/revision-job";
+import { processScoring } from "../src/services/content/scoring.service";
 import {
   findDuePublications,
   publishDuePublication,
   sweepStuckPublications,
 } from "../src/services/publishing/publish.service";
+import { isAutomationEnabled, markWorkerStopping } from "../src/services/automation/control";
+import {
+  automationTick,
+  initializeAutomation,
+  processAutomationJob,
+  recoverInterruptedWorkflows,
+} from "../src/services/automation/orchestrator";
+import { recoverManualJobs } from "../src/services/automation/recovery";
+import { withAutomation } from "../src/lib/live/context";
+import { notifyChange } from "../src/lib/live/events";
+import { ScheduledJob } from "../src/models/ScheduledJob";
+
+async function delayJob(job: Job, token?: string, ms = 5000): Promise<never> {
+  await job.moveToDelayed(Date.now() + ms, token);
+  throw new DelayedError();
+}
 
 async function main() {
   loadEnv();
   await connectDatabase();
   await ensureDefaults();
+  await initializeAutomation();
   await syncClientSchedules();
   await syncPublishScheduler();
   const connection = getRedis();
@@ -28,15 +47,24 @@ async function main() {
 
   const dailyWorker = new Worker(
     QUEUE_NAMES.daily,
-    async (job) => {
+    async (job, token) => {
       if (job.data.jobId) {
+        const stored = await ScheduledJob.findById(String(job.data.jobId)).select("jobType").lean();
+        if (stored?.jobType === "daily-content" && !(await isAutomationEnabled())) {
+          await delayJob(job, token);
+        }
         await runDailyWorkflow(String(job.data.jobId));
         return;
       }
-      const queued = await enqueueDailyWorkflow({ clientId: String(job.data.clientId), triggeredBy: "schedule" });
+      if (!(await isAutomationEnabled())) await delayJob(job, token);
+      const queued = await enqueueDailyWorkflow({
+        clientId: String(job.data.clientId),
+        triggeredBy: "schedule",
+        deferredDelivery: true,
+      });
       if (!queued.duplicate) await runDailyWorkflow(String(queued.job._id));
     },
-    { connection, concurrency: 3, lockDuration: env.WORKFLOW_TIMEOUT_MS },
+    { connection, concurrency: 3, lockDuration: 60_000, stalledInterval: 30_000 },
   );
 
   dailyWorker.on("failed", async (job, error) => {
@@ -52,17 +80,34 @@ async function main() {
 
   const contentWorker = new Worker(
     QUEUE_NAMES.content,
-    async (job) => {
-      await runRevisionJob(job.data);
+    async (job, token) => {
+      if (!(await isAutomationEnabled())) await delayJob(job, token);
+      await withAutomation(() => runRevisionJob(job.data));
     },
-    { connection, concurrency: 2 },
+    { connection, concurrency: 2, lockDuration: 60_000, stalledInterval: 30_000 },
   );
 
   contentWorker.on("failed", (job, error) => {
     logger.error({ err: error, jobId: job?.id }, "Content revision job failed");
   });
 
+  const automationWorker = new Worker(
+    QUEUE_NAMES.automation,
+    async (job) => {
+      if (job.data.tick) {
+        await automationTick();
+        return;
+      }
+      if (job.data.automationJobId) await processAutomationJob(String(job.data.automationJobId));
+    },
+    { connection, concurrency: 6, lockDuration: 60_000, stalledInterval: 30_000 },
+  );
+  automationWorker.on("failed", (job, error) => {
+    logger.error({ err: error, jobId: job?.id }, "Automation worker job failed");
+  });
+
   await beatWorkerHeartbeat();
+  notifyChange("Worker");
   const heartbeat = setInterval(() => {
     void beatWorkerHeartbeat().catch((error) => logger.error({ err: error }, "Worker heartbeat failed"));
   }, 15_000);
@@ -70,6 +115,7 @@ async function main() {
   const publishWorker = new Worker(
     QUEUE_NAMES.publish,
     async (job) => {
+      if (!(await isAutomationEnabled())) return;
       if (job.data.tick) {
         await sweepStuckPublications();
         const due = await findDuePublications();
@@ -90,29 +136,89 @@ async function main() {
     logger.error({ err: error, jobId: job?.id }, "Publish worker job failed");
   });
 
-  logger.info("CyberShield workers started");
+  let scoringTask: Promise<void> | null = null;
+  let stopping = false;
+  const scorePendingPosts = () => {
+    if (scoringTask || stopping) return;
+    scoringTask = (async () => {
+      if (!(await isAutomationEnabled())) return { scored: 0, failed: 0 };
+      let enabled = true;
+      const check = setInterval(() => {
+        void isAutomationEnabled().then((value) => { enabled = value; }).catch(() => { enabled = false; });
+      }, 1000);
+      try {
+        return await withAutomation(() =>
+          processScoring({ automatic: true, shouldStop: () => stopping || !enabled }),
+        );
+      } finally {
+        clearInterval(check);
+      }
+    })()
+      .then((result) => {
+        if (result.scored || result.failed) logger.info(result, "Automatic post scoring finished");
+      })
+      .catch((error) => logger.error({ err: error }, "Automatic post scoring failed"))
+      .finally(() => {
+        scoringTask = null;
+      });
+  };
+  scorePendingPosts();
+  const scoringInterval = setInterval(scorePendingPosts, 15_000);
 
-  if (env.TELEGRAM_POLLING && hasTelegramConfig()) {
+  let maintenance: Promise<void> | null = null;
+  const maintain = () => {
+    if (maintenance || stopping) return;
+    maintenance = (async () => {
+      await automationTick();
+      await recoverManualJobs();
+      await recoverInterruptedWorkflows();
+    })()
+      .catch((error) => logger.error({ err: error }, "Automation maintenance failed"))
+      .finally(() => {
+        maintenance = null;
+      });
+  };
+  maintain();
+  const maintenanceInterval = setInterval(maintain, 30_000);
+
+  logger.info("AI Risk Desk workers started");
+
+  if (env.TELEGRAM_POLLING) {
     let offset = 0;
     const loop = async () => {
+      if (stopping) return;
       try {
-        offset = await pollTelegramUpdates(offset);
+        if (await hasLiveTelegramConfig()) {
+          offset = await pollTelegramUpdates(offset);
+        }
       } catch (error) {
         logger.error({ err: error }, "Telegram polling failed");
       } finally {
-        setTimeout(loop, 1000);
+        if (!stopping) setTimeout(loop, 1000);
       }
     };
     void loop();
   }
 
   const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    markWorkerStopping();
+    clearInterval(scoringInterval);
     clearInterval(heartbeat);
-    await Promise.all([dailyWorker.close(), contentWorker.close(), publishWorker.close()]);
+    clearInterval(maintenanceInterval);
+    // Give active work a short time to finish; unfinished work is recovered after restart.
+    setTimeout(() => process.exit(0), 8000).unref();
+    await Promise.all([
+      dailyWorker.close(),
+      contentWorker.close(),
+      publishWorker.close(),
+      automationWorker.close(),
+    ]);
     process.exit(0);
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
 }
 
 main().catch((error) => {

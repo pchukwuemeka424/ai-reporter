@@ -5,6 +5,7 @@ import { ContentDraft } from "@/models/ContentDraft";
 import { ContentApproval } from "@/models/ContentApproval";
 import { TelegramNonce } from "@/models/TelegramNonce";
 import { applyApprovalDecision } from "@/services/approvals/approval.service";
+import { updateSettings } from "@/services/settings/settings.service";
 import { createTestClient } from "../helpers/client";
 
 let memory: MongoMemoryServer | null = null;
@@ -105,5 +106,29 @@ describe("mongodb approval integration", () => {
         decision: "approve",
       }),
     ).rejects.toThrow(/Unverified/);
+  });
+
+  it("keeps an approval when the approved-copy email cannot be sent", async () => {
+    const client = await createTestClient("Mail copy");
+    await updateSettings({
+      mail: { emailApprovedCopy: true, approvalCopyEmail: "approvals@example.com", provider: "smtp" },
+    });
+    const draft = await ContentDraft.create({
+      clientId: client._id,
+      topicId: new mongoose.Types.ObjectId(),
+      platform: "linkedin",
+      fullContent: "Approved copy that should stay approved even if mail fails.",
+      status: "pending_approval",
+      factCheckPassed: true,
+      safetyPassed: true,
+      revisionNumber: 1,
+    });
+    const approved = await applyApprovalDecision({
+      draftId: String(draft._id),
+      clientId: String(client._id),
+      decision: "approve",
+    });
+    expect(approved.status).toBe("approved");
+    expect((await ContentDraft.findById(draft._id))?.status).toBe("approved");
   });
 });

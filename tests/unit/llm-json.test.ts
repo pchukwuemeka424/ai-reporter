@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { extractJsonObject } from "@/lib/llm/http";
+import { completionText } from "@/lib/llm/providers";
 import { encryptSecret, decryptSecret } from "@/lib/security/encryption";
-import { hashPassword, verifyPassword } from "@/lib/auth/password";
 
 describe("llm json extraction", () => {
   it("parses fenced or surrounded JSON", () => {
@@ -9,17 +9,17 @@ describe("llm json extraction", () => {
   });
 });
 
+describe("completion text", () => {
+  it("reads string and part-array message content", () => {
+    expect(completionText("  {\"ok\":true}  ")).toBe("{\"ok\":true}");
+    expect(completionText([{ type: "text", text: "{\"ok\":" }, { type: "text", text: "true}" }])).toBe("{\"ok\":true}");
+    expect(completionText(null)).toBe("");
+  });
+});
+
 describe("secret encryption", () => {
   it("round-trips encrypted values", () => {
     const encrypted = encryptSecret("super-secret");
     expect(decryptSecret(encrypted)).toBe("super-secret");
-  });
-});
-
-describe("password hashing", () => {
-  it("verifies bcrypt hashes", async () => {
-    const hash = await hashPassword("ChangeMeNow!234");
-    expect(await verifyPassword("ChangeMeNow!234", hash)).toBe(true);
-    expect(await verifyPassword("wrong", hash)).toBe(false);
   });
 });

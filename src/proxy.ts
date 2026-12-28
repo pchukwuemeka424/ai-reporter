@@ -2,12 +2,6 @@ import { NextResponse } from "next/server";
 import type { NextRequest } from "next/server";
 import { SECURITY_HEADERS } from "@/lib/security/headers";
 
-const PUBLIC_PATHS = ["/login", "/api/auth", "/api/health", "/api/telegram"];
-
-function isPublic(pathname: string): boolean {
-  return PUBLIC_PATHS.some((path) => pathname === path || pathname.startsWith(`${path}/`));
-}
-
 export function proxy(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const response = NextResponse.next();
@@ -15,23 +9,23 @@ export function proxy(request: NextRequest) {
   for (const [key, value] of Object.entries(SECURITY_HEADERS)) {
     response.headers.set(key, value);
   }
+  const host = request.headers.get("host");
+  if (host && /^[a-zA-Z0-9.\-:[\]]+$/.test(host)) {
+    response.headers.set(
+      "Content-Security-Policy",
+      SECURITY_HEADERS["Content-Security-Policy"].replace("connect-src 'self'", `connect-src 'self' ws://${host} wss://${host}`),
+    );
+  }
 
   const requestId = request.headers.get("x-request-id") ?? crypto.randomUUID();
   response.headers.set("x-request-id", requestId);
 
-  if (pathname.startsWith("/dashboard") && !isPublic(pathname)) {
-    const sessionCookie =
-      request.cookies.get("authjs.session-token") ??
-      request.cookies.get("__Secure-authjs.session-token");
-    if (!sessionCookie) {
-      const login = new URL("/login", request.url);
-      login.searchParams.set("callbackUrl", pathname);
-      return NextResponse.redirect(login);
-    }
+  if (pathname === "/" || pathname === "/login" || pathname.startsWith("/login/")) {
+    return NextResponse.redirect(new URL("/dashboard", request.url));
   }
 
-  if (pathname === "/") {
-    return NextResponse.redirect(new URL("/dashboard", request.url));
+  if (pathname === "/dashboard/clients" || pathname.startsWith("/dashboard/clients/")) {
+    return NextResponse.redirect(new URL("/dashboard/settings", request.url));
   }
 
   return response;

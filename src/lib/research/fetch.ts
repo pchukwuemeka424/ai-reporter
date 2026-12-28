@@ -48,7 +48,7 @@ export async function safeFetch(url: string, timeoutMs = 15_000): Promise<{ resp
         method: "GET",
         redirect: "manual",
         headers: {
-          "User-Agent": "CyberShieldIntelligence/1.0 (research; educational)",
+          "User-Agent": "AIRiskDesk/1.0 (research; editorial)",
           Accept: "text/html,application/json,application/rss+xml,application/xml,text/xml;q=0.9,*/*;q=0.8",
         },
       },
@@ -78,7 +78,7 @@ export async function fetchJson<T>(url: string, headers: Record<string, string> 
     {
       method: "GET",
       headers: {
-        "User-Agent": "CyberShieldIntelligence/1.0 (research; educational)",
+        "User-Agent": "AIRiskDesk/1.0 (research; editorial)",
         Accept: "application/json",
         ...headers,
         ...(env.NVD_API_KEY && url.includes("nvd.nist.gov") ? { apiKey: env.NVD_API_KEY } : {}),

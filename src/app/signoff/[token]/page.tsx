@@ -4,7 +4,8 @@ import { FormEvent, use, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { apiGet, apiSend } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
-import { Card } from "@/components/ui/card";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { Textarea } from "@/components/ui/textarea";
 import { ErrorNote, LoadingNote, SuccessNote, useAction } from "@/components/ui/feedback";
 
 export default function SignOffPage({ params }: { params: Promise<{ token: string }> }) {
@@ -42,38 +43,43 @@ export default function SignOffPage({ params }: { params: Promise<{ token: strin
   const closed = Boolean(data?.decision === "approve" || (data && data.status !== "pending_approval"));
 
   return (
-    <div className="mx-auto min-h-screen max-w-2xl space-y-4 bg-[#f6f7f9] px-4 py-10">
-      <h1 className="text-2xl font-semibold">Review this post</h1>
+    <div className="mx-auto min-h-screen max-w-2xl space-y-4 px-4 py-10">
+      <h1 className="text-2xl font-semibold tracking-tight">Review this post</h1>
       <ErrorNote error={query.error ?? action.error} />
       <SuccessNote message={action.message} />
       {query.isPending ? <LoadingNote /> : null}
       {data ? (
         <Card>
-          <p className="text-sm text-[#5b6b7c]">
-            {data.clientName} · {data.platform} · link expires {new Date(data.expiresAt).toLocaleString()}
-          </p>
-          <pre className="mt-4 whitespace-pre-wrap font-sans text-sm leading-6">{data.fullContent}</pre>
-          {data.comment ? <p className="mt-3 text-sm">Previous comment: {data.comment}</p> : null}
-          {closed ? (
-            <p className="mt-4 text-sm">This post is no longer waiting for sign-off.</p>
-          ) : (
-            <form className="mt-4 space-y-3" onSubmit={onComment}>
-              <textarea
-                value={comment}
-                onChange={(event) => setComment(event.target.value)}
-                placeholder="Optional comment"
-                className="min-h-24 w-full rounded-md border border-[#d9e0e8] px-3 py-2 text-sm"
-              />
-              <div className="flex gap-2">
-                <Button type="button" disabled={action.pending !== null} onClick={() => submit("approve")}>
-                  Approve this text
-                </Button>
-                <Button type="submit" variant="secondary" disabled={action.pending !== null}>
-                  Send comment
-                </Button>
-              </div>
-            </form>
-          )}
+          <CardHeader>
+            <CardTitle>Client sign-off</CardTitle>
+            <CardDescription>
+              {data.clientName} · {data.platform} · link expires {new Date(data.expiresAt).toLocaleString()}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <pre className="whitespace-pre-wrap font-sans text-sm leading-6">{data.fullContent}</pre>
+            {data.comment ? <p className="mt-3 text-sm">Previous comment: {data.comment}</p> : null}
+            {closed ? (
+              <p className="mt-4 text-sm">This post is no longer waiting for sign-off.</p>
+            ) : (
+              <form className="mt-4 space-y-3" onSubmit={onComment}>
+                <Textarea
+                  value={comment}
+                  onChange={(event) => setComment(event.target.value)}
+                  placeholder="Optional comment"
+                  className="min-h-24"
+                />
+                <div className="flex gap-2">
+                  <Button type="button" disabled={action.pending !== null} onClick={() => submit("approve")}>
+                    Approve this text
+                  </Button>
+                  <Button type="submit" variant="outline" disabled={action.pending !== null}>
+                    Send comment
+                  </Button>
+                </div>
+              </form>
+            )}
+          </CardContent>
         </Card>
       ) : null}
     </div>

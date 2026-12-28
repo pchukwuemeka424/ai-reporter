@@ -15,7 +15,8 @@ const nextConfig: NextConfig = {
     "jsdom",
     "pdf-parse",
     "mammoth",
-    "bcryptjs",
+    "nodemailer",
+    "resend",
   ],
   experimental: {
     serverActions: {

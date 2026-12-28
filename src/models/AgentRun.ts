@@ -15,6 +15,7 @@ const agentRunSchema = new Schema(
       totalTokens: { type: Number, default: 0 },
     },
     estimatedCostUsd: { type: Number, default: 0 },
+    costTracked: { type: Boolean, default: false },
     status: {
       type: String,
       enum: ["queued", "running", "completed", "failed", "timeout"],
@@ -36,6 +37,7 @@ const agentRunSchema = new Schema(
       default: [],
     },
     inputSummary: { type: String },
+    automated: { type: Boolean, default: false },
     outputSummary: { type: String },
   },
   { timestamps: true, collection: "agent_runs" },

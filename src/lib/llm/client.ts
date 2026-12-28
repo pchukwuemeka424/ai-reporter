@@ -1,9 +1,11 @@
 import { getEnv } from "@/config/env";
 import { logger } from "@/lib/logging/logger";
 import { extractJsonObject, withRetry } from "@/lib/llm/http";
-import { completeWithProvider, embedWithProvider } from "@/lib/llm/providers";
+import { completeWithProvider, embedWithProvider, resolveEmbeddingProvider } from "@/lib/llm/providers";
+import { isNonRetryableCostError } from "@/lib/llm/budget-error";
+import { meteredCompletion, meteredEmbedding } from "@/services/costs/budget.service";
 import type { LlmCompletionRequest, LlmCompletionResult } from "@/lib/llm/types";
-import { getModelForRole, getSettings } from "@/services/settings/settings.service";
+import { getModelForAgent, getModelForRole, getSavedProvider, getSettings } from "@/services/settings/settings.service";
 import type { LlmRole } from "@/types";
 
 let completeOverride: ((request: LlmCompletionRequest) => Promise<LlmCompletionResult>) | null = null;
@@ -14,28 +16,43 @@ export function setLlmCompleteOverride(
   completeOverride = override;
 }
 
+export function getLlmCompleteOverride() {
+  return completeOverride;
+}
+
 export async function complete(request: LlmCompletionRequest): Promise<LlmCompletionResult> {
   if (completeOverride) {
-    return completeOverride(request);
+    const override = completeOverride;
+    const provider = await getSavedProvider();
+    const model =
+      request.model ||
+      (request.agentName ? await getModelForAgent(request.agentName, request.role) : await getModelForRole(request.role));
+    return meteredCompletion(provider, model, request, () => override(request));
   }
 
   const env = getEnv();
   const settings = await getSettings();
-  const provider = (settings.llm?.defaultProvider as typeof env.DEFAULT_LLM_PROVIDER) || env.DEFAULT_LLM_PROVIDER;
-  const model = request.model || (await getModelForRole(request.role));
+  const provider = await getSavedProvider();
+  const model =
+    request.model ||
+    (request.agentName ? await getModelForAgent(request.agentName, request.role) : await getModelForRole(request.role));
   const fallbackModel = settings.llm?.fallbackModel || env.FALLBACK_MODEL;
 
   try {
     return await withRetry(
-      () => completeWithProvider(provider, model, request),
+      () => meteredCompletion(provider, model, request, () => completeWithProvider(provider, model, request)),
       env.LLM_MAX_RETRIES,
       `${provider}:${model}`,
     );
   } catch (primaryError) {
+    if (isNonRetryableCostError(primaryError)) throw primaryError;
     logger.warn({ err: primaryError, provider, model }, "Primary LLM call failed, attempting fallback");
     if (fallbackModel && fallbackModel !== model) {
       return withRetry(
-        () => completeWithProvider(provider, fallbackModel, request),
+        () =>
+          meteredCompletion(provider, fallbackModel, request, () =>
+            completeWithProvider(provider, fallbackModel, request),
+          ),
         Math.max(1, env.LLM_MAX_RETRIES - 1),
         `${provider}:${fallbackModel}`,
       );
@@ -49,19 +66,43 @@ export async function completeJson<T>(
   system: string,
   user: string,
   parser: (value: unknown) => T,
+  agentName?: import("@/types").AgentName,
 ): Promise<{ data: T; raw: LlmCompletionResult }> {
-  const raw = await complete({
-    role,
-    json: true,
-    messages: [
-      { role: "system", content: `${system}\nRespond with valid JSON only.` },
-      { role: "user", content: user },
-    ],
-  });
-  return { data: parser(extractJsonObject(raw.text)), raw };
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const raw = await complete({
+      role,
+      agentName,
+      json: true,
+      messages: [
+        { role: "system", content: `${system}\nRespond with valid JSON only.` },
+        {
+          role: "user",
+          content:
+            attempt === 0
+              ? user
+              : `${user}\n\nThe previous reply was not valid for the required JSON shape. Return only JSON that matches the requested fields and types.`,
+        },
+      ],
+    });
+    try {
+      return { data: parser(extractJsonObject(raw.text)), raw };
+    } catch (error) {
+      lastError = error;
+      logger.warn({ err: error, role, agentName, attempt }, "Model JSON did not match the expected shape");
+    }
+  }
+  throw lastError instanceof Error ? lastError : new Error("Model returned an unexpected format");
 }
 
 export async function embedTexts(texts: string[]) {
   const env = getEnv();
-  return withRetry(() => embedWithProvider(texts), env.LLM_MAX_RETRIES, "embeddings");
+  return withRetry(
+    async () => {
+      const provider = await resolveEmbeddingProvider();
+      return meteredEmbedding(provider, texts, () => embedWithProvider(texts));
+    },
+    env.LLM_MAX_RETRIES,
+    "embeddings",
+  );
 }

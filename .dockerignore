@@ -11,3 +11,5 @@ uploads
 tmp
 *.log
 .DS_Store
+docker-compose.yml
+docker/docker-compose.yml

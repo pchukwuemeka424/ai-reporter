@@ -1,4 +1,4 @@
-import { getRedis } from "@/lib/redis/client";
+import { getRedis, redisCommand } from "@/lib/redis/client";
 
 export const WORKER_HEARTBEAT_KEY = "worker:heartbeat";
 const TTL_SECONDS = 45;
@@ -8,5 +8,5 @@ export async function beatWorkerHeartbeat(): Promise<void> {
 }
 
 export async function readWorkerHeartbeat(): Promise<string | null> {
-  return getRedis().get(WORKER_HEARTBEAT_KEY);
+  return redisCommand((redis) => redis.get(WORKER_HEARTBEAT_KEY));
 }

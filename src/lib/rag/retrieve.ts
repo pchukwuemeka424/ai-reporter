@@ -3,6 +3,7 @@ import { connectDatabase } from "@/lib/database/connection";
 import { embedTexts } from "@/lib/llm/client";
 import { cosineSimilarity } from "@/lib/rag/chunk";
 import { ResearchDocument } from "@/models/ResearchDocument";
+import { writeAuditLog } from "@/services/audit/audit.service";
 import { getSettings } from "@/services/settings/settings.service";
 import type { RetrievedChunk } from "@/types";
 
@@ -14,6 +15,12 @@ export async function retrieveRelevantChunks(
   const env = getEnv();
   const settings = await getSettings();
   const topK = settings.rag?.topK ?? 6;
+  void writeAuditLog({
+    actorType: "system",
+    action: "rag.query",
+    resourceType: "knowledge",
+    details: { query, clientId: filters.clientId },
+  }).catch(() => undefined);
   const embedding = await embedTexts([query]);
   const queryVector = embedding.vectors[0];
 

@@ -1,4 +1,3 @@
-export { User } from "@/models/User";
 export { ContentPillar } from "@/models/ContentPillar";
 export { Topic } from "@/models/Topic";
 export { ResearchSource } from "@/models/ResearchSource";

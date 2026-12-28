@@ -6,7 +6,7 @@ const signOffLinkSchema = new Schema(
     draftId: { type: Schema.Types.ObjectId, ref: "ContentDraft", required: true, index: true },
     tokenHash: { type: String, required: true, unique: true },
     expiresAt: { type: Date, required: true, index: true },
-    createdBy: { type: Schema.Types.ObjectId, ref: "User" },
+    createdBy: { type: Schema.Types.ObjectId },
     decidedAt: { type: Date },
     decision: { type: String, enum: ["approve", "comment"] },
     comment: { type: String },

@@ -4,7 +4,7 @@ import { jsonOk } from "@/lib/api/http";
 import { listPendingPages, listSocialAccounts, saveChosenPage } from "@/services/publishing/oauth.service";
 
 export async function GET(request: Request) {
-  return withClient(request, async (_user, client) => {
+  return withClient(request, async (client) => {
     const pending = new URL(request.url).searchParams.get("pending");
     const accounts = await listSocialAccounts(String(client._id));
     const pages = pending ? await listPendingPages(String(client._id), pending) : null;
@@ -15,11 +15,11 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   return withClient(
     request,
-    async (user, client) => {
+    async (client) => {
       const body = z.object({ pendingId: z.string(), pageId: z.string() }).parse(await request.json());
-      await saveChosenPage({ clientId: String(client._id), userId: user.id, ...body });
+      await saveChosenPage({ clientId: String(client._id), ...body });
       return jsonOk({ saved: true });
     },
-    { mutate: true, admin: true },
+    { mutate: true },
   );
 }

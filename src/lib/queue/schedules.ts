@@ -21,6 +21,16 @@ export async function syncClientSchedules(): Promise<void> {
   try {
     await connectDatabase();
     const queue = getDailyQueue();
+    const { SystemSettings } = await import("@/models/SystemSettings");
+    const settings = await SystemSettings.findOne({ key: "default" }).select("automation.activatedAt").lean();
+    if ((settings?.automation as { activatedAt?: string } | undefined)?.activatedAt) {
+      // The unified automation schedules replace the former per-client schedules.
+      for (const scheduler of await queue.getJobSchedulers()) {
+        if (scheduler.key.startsWith(PREFIX)) await queue.removeJobScheduler(scheduler.key);
+      }
+      await syncAutomationSchedules();
+      return;
+    }
     const clients = await Client.find().lean();
     const wanted = new Set<string>();
     for (const client of clients) {
@@ -56,5 +66,36 @@ export async function syncPublishScheduler(): Promise<void> {
     );
   } catch (error) {
     logger.error({ err: error }, "Publish scheduler could not be synced");
+  }
+}
+
+/** Registers one BullMQ cron trigger per automation task, plus a reconciliation tick for catch-up. */
+export async function syncAutomationSchedules(): Promise<void> {
+  try {
+    const { getAutomationQueue } = await import("@/lib/queue/queues");
+    const { getAutomationSettings } = await import("@/services/automation/control");
+    const { SCHEDULE_KEYS, cronPattern } = await import("@/lib/automation/config");
+    const queue = getAutomationQueue();
+    const settings = await getAutomationSettings();
+    for (const key of SCHEDULE_KEYS) {
+      const id = `automation-${key}`;
+      const schedule = settings.schedules[key];
+      if (!schedule.enabled) {
+        await queue.removeJobScheduler(id);
+        continue;
+      }
+      await queue.upsertJobScheduler(
+        id,
+        { pattern: cronPattern(key, schedule.time), tz: settings.timezone },
+        { name: "automation-tick", data: { tick: true } },
+      );
+    }
+    await queue.upsertJobScheduler(
+      "automation-reconcile",
+      { every: 30_000 },
+      { name: "automation-tick", data: { tick: true } },
+    );
+  } catch (error) {
+    logger.error({ err: error }, "Automation schedules could not be synced");
   }
 }

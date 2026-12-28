@@ -13,6 +13,18 @@ const topicScoreSchema = new Schema(
   { _id: false },
 );
 
+const ideaScoreSchema = new Schema(
+  {
+    hookStrength: Number,
+    discussionPotential: Number,
+    audienceRelevance: Number,
+    leadPotential: Number,
+    originality: Number,
+    total: Number,
+  },
+  { _id: false },
+);
+
 const topicSchema = new Schema(
   {
     clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
@@ -24,7 +36,7 @@ const topicSchema = new Schema(
     priority: { type: Number, default: 0 },
     status: {
       type: String,
-      enum: ["discovered", "selected", "researched", "drafted", "published", "skipped", "archived"],
+      enum: ["discovered", "selected", "researched", "drafted", "published", "skipped", "archived", "suggested"],
       default: "discovered",
       index: true,
     },
@@ -37,6 +49,19 @@ const topicSchema = new Schema(
     analysis: { type: String },
     angle: { type: String },
     discussionQuestion: { type: String },
+    hook: { type: String },
+    exampleScenario: { type: String },
+    platformPlans: { type: Schema.Types.Mixed },
+    /** Overrides the client's own region and audience for this topic. */
+    country: { type: String },
+    audience: { type: String },
+    /** "manual" topics were entered by a person and get a wider evidence search. */
+    origin: { type: String, enum: ["desk", "manual"], default: "desk" },
+    /** What the person typed, and the batch of ideas it produced. */
+    seedTopic: { type: String },
+    ideaBatchId: { type: String, index: true },
+    ideaScores: { type: ideaScoreSchema },
+    ideaReason: { type: String },
     skipReason: { type: String },
     cveIds: { type: [String], default: [] },
     keywords: { type: [String], default: [] },

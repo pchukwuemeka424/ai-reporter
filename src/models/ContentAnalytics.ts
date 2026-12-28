@@ -13,7 +13,7 @@ const contentAnalyticsSchema = new Schema(
     reach: { type: Number, default: 0 },
     engagementRate: { type: Number, default: 0 },
     notes: { type: String },
-    recordedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    recordedBy: { type: Schema.Types.ObjectId },
   },
   { timestamps: true, collection: "content_analytics" },
 );

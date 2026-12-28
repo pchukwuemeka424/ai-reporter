@@ -6,7 +6,7 @@ const workflowRunSchema = new Schema(
     executionId: { type: String, required: true, unique: true },
     type: {
       type: String,
-      enum: ["daily-content", "content-revision", "research-ingestion", "manual-rerun"],
+      enum: ["daily-content", "content-revision", "research-ingestion", "manual-rerun", "manual-topic", "newsletter"],
       required: true,
       index: true,
     },

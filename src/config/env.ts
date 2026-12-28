@@ -8,7 +8,7 @@ const optionalString = z
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
-  APP_NAME: z.string().default("CyberShield Intelligence"),
+  APP_NAME: z.string().default("AI Risk Desk"),
   APP_URL: z.string().url().default("http://localhost:3000"),
   APP_TIMEZONE: z.string().default(APP_DEFAULTS.timezone),
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
@@ -24,10 +24,6 @@ const envSchema = z.object({
   ENCRYPTION_KEY: z
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, "ENCRYPTION_KEY must be 64 hex characters"),
-  SESSION_MAX_AGE_SECONDS: z.coerce.number().int().positive().default(43200),
-  ADMIN_EMAIL: optionalString,
-  ADMIN_PASSWORD: optionalString,
-  ADMIN_NAME: z.string().default("CyberShield Administrator"),
   TELEGRAM_BOT_TOKEN: optionalString,
   TELEGRAM_AUTHORIZED_USER_IDS: z.string().optional().default(""),
   TELEGRAM_WEBHOOK_SECRET: optionalString,
@@ -35,10 +31,10 @@ const envSchema = z.object({
     .string()
     .optional()
     .transform((value) => value !== "false"),
-  DEFAULT_LLM_PROVIDER: z.enum(["openrouter", "openai", "anthropic", "ollama"]).default("openrouter"),
+  DEFAULT_LLM_PROVIDER: z.enum(["openrouter", "openai", "anthropic", "ollama", "cheapinference", "custom"]).default("openrouter"),
   DEFAULT_MODEL: z.string().default("openai/gpt-4.1-mini"),
   FALLBACK_MODEL: z.string().default("openai/gpt-4o-mini"),
-  EMBEDDING_PROVIDER: z.enum(["openrouter", "openai", "ollama"]).default("openrouter"),
+  EMBEDDING_PROVIDER: z.enum(["openrouter", "openai", "ollama", "cheapinference", "custom"]).default("openrouter"),
   EMBEDDING_MODEL: z.string().default("openai/text-embedding-3-small"),
   LLM_TIMEOUT_MS: z.coerce.number().int().positive().default(APP_DEFAULTS.llmTimeoutMs),
   LLM_MAX_RETRIES: z.coerce.number().int().nonnegative().default(APP_DEFAULTS.llmMaxRetries),
@@ -49,6 +45,13 @@ const envSchema = z.object({
   ANTHROPIC_API_KEY: optionalString,
   ANTHROPIC_BASE_URL: z.string().url().default("https://api.anthropic.com"),
   OLLAMA_BASE_URL: z.string().url().default("http://127.0.0.1:11434"),
+  CHEAPINFERENCE_API_KEY: optionalString,
+  CHEAPINFERENCE_BASE_URL: z.string().url().default("https://www.cheapinference.dev/v1"),
+  CUSTOM_LLM_API_KEY: optionalString,
+  CUSTOM_LLM_BASE_URL: z.preprocess(
+    (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+    z.string().url().optional(),
+  ),
   NVD_API_KEY: optionalString,
   LINKEDIN_CLIENT_ID: optionalString,
   LINKEDIN_CLIENT_SECRET: optionalString,
@@ -121,6 +124,10 @@ export function hasLlmCredentials(): boolean {
       return Boolean(env.ANTHROPIC_API_KEY);
     case "ollama":
       return Boolean(env.OLLAMA_BASE_URL);
+    case "cheapinference":
+      return Boolean(env.CHEAPINFERENCE_API_KEY);
+    case "custom":
+      return Boolean(env.CUSTOM_LLM_BASE_URL);
     default:
       return false;
   }

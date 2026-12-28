@@ -6,7 +6,7 @@ import { enqueueDailyWorkflow } from "@/workflows/daily-content/run";
 import { getDailyQueue } from "@/lib/queue/queues";
 
 export async function GET(request: Request) {
-  return withClient(request, async (_user, client) => {
+  return withClient(request, async (client) => {
     const clientId = String(client._id);
     const [jobs, workflows] = await Promise.all([
       ScheduledJob.find({ clientId }).sort({ createdAt: -1 }).limit(50).lean(),
@@ -19,10 +19,17 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   return withClient(
     request,
-    async (_user, client) => {
+    async (client) => {
       const queued = await enqueueDailyWorkflow({ clientId: String(client._id), triggeredBy: "manual", force: true });
-      await getDailyQueue().add("daily-content", { jobId: String(queued.job._id) }, { jobId: String(queued.job._id) });
-      return jsonOk({ jobId: String(queued.job._id) });
+      const queue = getDailyQueue();
+      const jobId = String(queued.job._id);
+      const existing = await queue.getJob(jobId);
+      const state = existing ? await existing.getState() : null;
+      if (!existing || state === "failed" || state === "completed") {
+        if (existing) await existing.remove();
+        await queue.add("daily-content", { jobId }, { jobId });
+      }
+      return jsonOk({ jobId, duplicate: queued.duplicate, status: queued.job.status });
     },
     { mutate: true, limit: 10 },
   );

@@ -19,7 +19,7 @@ describe("client isolation", () => {
       title: "Beta only",
       slug: "beta-only",
       description: "Beta only",
-      pillarKey: "cybersecurity-vulnerabilities",
+      pillarKey: "business-ai-risk",
     });
     const draft = await ContentDraft.create({
       clientId: beta._id,

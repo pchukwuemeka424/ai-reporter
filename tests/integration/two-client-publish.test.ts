@@ -54,7 +54,7 @@ describe("two clients from research to mocked publish", () => {
       title: "Alpha story",
       slug: "alpha-story",
       description: "Alpha story",
-      pillarKey: "cybersecurity-vulnerabilities",
+      pillarKey: "business-ai-risk",
       sourceIds: [alphaSource._id],
     });
     const betaTopic = await Topic.create({
@@ -62,7 +62,7 @@ describe("two clients from research to mocked publish", () => {
       title: "Beta story",
       slug: "beta-story",
       description: "Beta story",
-      pillarKey: "cybersecurity-vulnerabilities",
+      pillarKey: "business-ai-risk",
       sourceIds: [betaSource._id],
     });
 

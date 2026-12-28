@@ -2,7 +2,7 @@ import { Schema, model, models, type InferSchemaType } from "mongoose";
 
 const auditLogSchema = new Schema(
   {
-    actorId: { type: Schema.Types.ObjectId, ref: "User" },
+    actorId: { type: String },
     actorType: { type: String, enum: ["user", "telegram", "system", "cron"], default: "system" },
     action: { type: String, required: true, index: true },
     resourceType: { type: String, required: true },

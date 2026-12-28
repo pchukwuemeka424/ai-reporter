@@ -6,7 +6,7 @@ import { EditorialFeedback } from "@/models/EditorialFeedback";
 import { ContentApproval } from "@/models/ContentApproval";
 
 export async function GET(request: Request, context: { params: Promise<{ id: string }> }) {
-  return withClient(request, async (_user, client) => {
+  return withClient(request, async (client) => {
     const { id } = await context.params;
     const clientId = String(client._id);
     const draft = await getDraftForClient(clientId, id);
@@ -22,7 +22,7 @@ export async function GET(request: Request, context: { params: Promise<{ id: str
 export async function PATCH(request: Request, context: { params: Promise<{ id: string }> }) {
   return withClient(
     request,
-    async (user, client) => {
+    async (client) => {
       const { id } = await context.params;
       const body = z.object({ fullContent: z.string().min(1).max(8000) }).parse(await request.json());
       return jsonOk(
@@ -30,7 +30,6 @@ export async function PATCH(request: Request, context: { params: Promise<{ id: s
           clientId: String(client._id),
           draftId: id,
           fullContent: body.fullContent,
-          administratorId: user.id,
         }),
       );
     },

@@ -13,7 +13,7 @@ const schema = z.object({
 export async function POST(request: Request, context: { params: Promise<{ id: string }> }) {
   return withClient(
     request,
-    async (user, client) => {
+    async (client) => {
       const { id } = await context.params;
       const body = schema.parse(await request.json());
       const clientId = String(client._id);
@@ -24,7 +24,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
             clientId,
             publishedAt: body.publishedAt ? new Date(body.publishedAt) : new Date(),
             platform: body.platform ?? "facebook",
-            administratorId: user.id,
           }),
         );
       }
@@ -33,7 +32,6 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           draftId: id,
           clientId,
           decision: body.decision,
-          administratorId: user.id,
           notes: body.notes,
         }),
       );

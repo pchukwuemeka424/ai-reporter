@@ -6,7 +6,7 @@ export function ErrorNote({ error }: { error?: unknown }) {
   if (!error) return null;
   const message = error instanceof Error ? error.message : String(error);
   return (
-    <p role="alert" className="rounded-md border border-[#e3b9b9] bg-[#fdf3f3] px-3 py-2 text-sm text-[#8a1c1c]">
+    <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
       {message}
     </p>
   );
@@ -15,7 +15,7 @@ export function ErrorNote({ error }: { error?: unknown }) {
 export function SuccessNote({ message }: { message?: string }) {
   if (!message) return null;
   return (
-    <p role="status" className="rounded-md border border-[#b9dcc6] bg-[#f1faf4] px-3 py-2 text-sm text-[#1c5a36]">
+    <p role="status" className="rounded-lg border border-border bg-muted px-3 py-2 text-sm text-foreground">
       {message}
     </p>
   );
@@ -23,7 +23,7 @@ export function SuccessNote({ message }: { message?: string }) {
 
 export function LoadingNote({ label = "Loading…" }: { label?: string }) {
   return (
-    <p role="status" className="text-sm text-[#5b6b7c]">
+    <p role="status" className="text-sm text-muted-foreground">
       {label}
     </p>
   );

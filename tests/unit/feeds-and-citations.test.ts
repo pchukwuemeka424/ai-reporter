@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseFeedDate } from "@/lib/research/fetch";
-import { buildNvdUrl, parseKev } from "@/lib/research/sources";
+import { RESEARCH_SOURCES, RETIRED_SOURCE_KEYS } from "@/config/defaults";
 import { findUnknownLinks } from "@/lib/content/quality";
 import { linkFactsToSources } from "@/services/topics/evidence.service";
 import { canApplyDecision } from "@/lib/approvals/validation";
@@ -18,25 +18,10 @@ const evidence = (ref: string): EvidenceRecord => ({
 });
 
 describe("feeds", () => {
-  it("sends NVD both ends of the date range", () => {
-    const url = new URL(buildNvdUrl(new Date("2026-12-26T00:00:00Z")));
-    expect(url.searchParams.get("pubStartDate")).toBe("2026-12-23T00:00:00.000Z");
-    expect(url.searchParams.get("pubEndDate")).toBe("2026-12-26T00:00:00.000Z");
-  });
-
-  it("takes the newest CISA entries whatever order they arrive in", () => {
-    const items = parseKev(
-      {
-        vulnerabilities: [
-          { cveID: "CVE-2026-0001", dateAdded: "2026-12-01" },
-          { cveID: "CVE-2021-0001", dateAdded: "2021-11-03" },
-          { cveID: "CVE-2026-0002", dateAdded: "2026-12-20" },
-        ],
-      },
-      2,
-    );
-    expect(items.map((item) => item.cveIds[0])).toEqual(["CVE-2026-0002", "CVE-2026-0001"]);
-    expect(new Set(items.map((item) => item.url)).size).toBe(2);
+  it("retires CVE feeds from the desk defaults", () => {
+    expect(RESEARCH_SOURCES.map((source) => source.key)).not.toContain("nvd-cve");
+    expect(RESEARCH_SOURCES.map((source) => source.key)).not.toContain("cisa-kev");
+    expect(RETIRED_SOURCE_KEYS).toEqual(expect.arrayContaining(["nvd-cve", "cisa-kev"]));
   });
 
   it("reads dates with European zone names", () => {

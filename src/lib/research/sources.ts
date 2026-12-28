@@ -1,4 +1,4 @@
-import { fetchJson, fetchReadableDocument, fetchRssItems } from "@/lib/research/fetch";
+import { fetchReadableDocument, fetchRssItems } from "@/lib/research/fetch";
 import { ResearchSource } from "@/models/ResearchSource";
 import { ResearchSourceRegistry } from "@/models/ResearchSourceRegistry";
 import { hashContent } from "@/lib/rag/extract";
@@ -115,15 +115,6 @@ export function parseNvd(payload: NvdPayload): IntelligenceItem[] {
   });
 }
 
-/** NVD lists oldest first, so the newest entries are on the last page. */
-async function fetchLatestNvd(): Promise<IntelligenceItem[]> {
-  const now = new Date();
-  const first = await fetchJson<NvdPayload>(buildNvdUrl(now));
-  const total = first.totalResults ?? 0;
-  if (total <= NVD_PAGE) return parseNvd(first);
-  return parseNvd(await fetchJson<NvdPayload>(buildNvdUrl(now, 3, total - NVD_PAGE)));
-}
-
 /** The catalogue's order is not guaranteed, so sort by date before taking the newest. */
 export function parseKev(payload: KevPayload, limit = KEV_LIMIT): IntelligenceItem[] {
   return [...(payload.vulnerabilities ?? [])]
@@ -148,20 +139,16 @@ export function parseKev(payload: KevPayload, limit = KEV_LIMIT): IntelligenceIt
 }
 
 export async function ingestConfiguredSources(workflowRunId?: string): Promise<IntelligenceItem[]> {
-  const registries = await ResearchSourceRegistry.find({ enabled: true }).lean();
+  const { RETIRED_SOURCE_KEYS } = await import("@/config/defaults");
+  const registries = await ResearchSourceRegistry.find({ enabled: true, key: { $nin: RETIRED_SOURCE_KEYS } }).lean();
   const items: IntelligenceItem[] = [];
 
   for (const source of registries) {
     try {
-      if (source.type === "nvd") {
-        for (const item of await fetchLatestNvd()) {
-          items.push(await persistSource(item, item.summary, workflowRunId));
-        }
-      } else if (source.type === "cisa-kev") {
-        for (const item of parseKev(await fetchJson<KevPayload>(source.url))) {
-          items.push(await persistSource(item, item.summary, workflowRunId));
-        }
-      } else if (source.type === "rss") {
+      if (source.type === "nvd" || source.type === "cisa-kev") {
+        continue;
+      }
+      if (source.type === "rss") {
         const feed = await fetchRssItems(source.url);
         for (const entry of feed.items) {
           let retrieved = false;

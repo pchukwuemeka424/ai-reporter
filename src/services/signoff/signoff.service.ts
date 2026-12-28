@@ -14,7 +14,7 @@ function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export async function createSignOffLink(input: { clientId: string; draftId: string; administratorId: string }) {
+export async function createSignOffLink(input: { clientId: string; draftId: string; administratorId?: string }) {
   await connectDatabase();
   const draft = await ContentDraft.findOne({ _id: input.draftId, clientId: input.clientId });
   if (!draft) throw new UserError("Draft not found", 404);

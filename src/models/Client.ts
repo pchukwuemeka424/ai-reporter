@@ -1,4 +1,5 @@
 import { Schema, model, models, type InferSchemaType } from "mongoose";
+import { DEFAULT_BRAND_VOICE, DEFAULT_COUNTRY } from "@/config/defaults";
 
 const postingSlotSchema = new Schema(
   {
@@ -15,8 +16,8 @@ const clientSchema = new Schema(
     name: { type: String, required: true, trim: true },
     slug: { type: String, required: true, unique: true },
     timezone: { type: String, default: "Europe/London" },
-    brandVoice: { type: String, default: "professional and educational" },
-    audience: { type: String, default: "business leaders and everyday users" },
+    brandVoice: { type: String, default: DEFAULT_BRAND_VOICE },
+    audience: { type: String, default: "business leaders, security-aware professionals, parents, and educators" },
     bannedPhrases: { type: [String], default: [] },
     callToAction: { type: String, default: "" },
     /** Empty means every enabled agency pillar. */
@@ -33,10 +34,10 @@ const clientSchema = new Schema(
     generationMinute: { type: Number, default: 0, min: 0, max: 59 },
     dailyTopicCount: { type: Number, default: 1, min: 1, max: 5 },
     topicRepeatDays: { type: Number, default: 90 },
-    regionalRelevance: { type: String, default: "global" },
+    regionalRelevance: { type: String, default: DEFAULT_COUNTRY },
     technicalDepth: { type: String, enum: ["accessible", "balanced", "technical"], default: "accessible" },
     postLength: { type: String, enum: ["short", "medium", "long"], default: "medium" },
-    hashtags: { type: [String], default: ["#CyberSecurity", "#AI", "#DataProtection"] },
+    hashtags: { type: [String], default: ["#AISecurity", "#DeepfakeAwareness", "#OnlineSafety"] },
     qualityMinimumScore: { type: Number, default: 80 },
     publishingPaused: { type: Boolean, default: false },
     monthlyFee: { type: Number, min: 0 },

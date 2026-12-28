@@ -94,7 +94,8 @@ export async function publishDuePublication(publicationId: string): Promise<void
   const draft = await ContentDraft.findOne({ _id: claimed.draftId, clientId: claimed.clientId });
   const account = await SocialAccount.findOne({ clientId: claimed.clientId, platform: claimed.platform });
 
-  if (settings.publishingPaused || client?.publishingPaused) {
+  const automation = settings.automation as { enabled?: boolean } | undefined;
+  if (settings.publishingPaused || client?.publishingPaused || automation?.enabled === false) {
     claimed.status = "scheduled";
     claimed.claimedAt = undefined;
     await claimed.save();
@@ -144,6 +145,17 @@ export async function publishDuePublication(publicationId: string): Promise<void
     draft.publishedPlatform = draft.platform;
     await draft.save();
     await Topic.updateOne({ _id: draft.topicId, clientId: claimed.clientId }, { $set: { status: "published", lastPublishedAt: new Date() } });
+    const { recordLiveEvent } = await import("@/lib/live/events");
+    await recordLiveEvent({
+      clientId: String(draft.clientId),
+      workflowRunId: draft.workflowRunId ? String(draft.workflowRunId) : undefined,
+      from: "telegram",
+      to: "publishing",
+      platform: draft.platform,
+      topic: draft.title ?? undefined,
+      status: "completed",
+      summary: `Published approved post to ${draft.platform}: ${draft.title || "Post"}`,
+    });
     await writeAuditLog({
       actorType: "system",
       action: "publish",
@@ -195,7 +207,7 @@ export async function resolvePublication(input: {
   clientId: string;
   publicationId: string;
   outcome: "posted" | "not_posted";
-  administratorId: string;
+  administratorId?: string;
 }) {
   await connectDatabase();
   const publication = await Publication.findOne({ _id: input.publicationId, clientId: input.clientId });

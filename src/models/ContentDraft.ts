@@ -9,6 +9,9 @@ const qualitySchema = new Schema(
     clarity: Number,
     sourceQuality: Number,
     total: Number,
+    writingScore: Number,
+    grammarIssues: { type: [String], default: undefined },
+    writingIssues: { type: [String], default: undefined },
   },
   { _id: false },
 );
@@ -33,6 +36,41 @@ const contentDraftSchema = new Schema(
       default: [],
     },
     qualityScores: { type: qualitySchema },
+    scoring: {
+      type: new Schema(
+        {
+          scoredAt: Date,
+          notes: String,
+          outdated: Boolean,
+          editedAt: Date,
+          requested: Boolean,
+          error: String,
+          attempts: { type: Number, default: 0 },
+          retryAfter: Date,
+          lockId: String,
+          lockUntil: Date,
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    improvement: {
+      type: new Schema(
+        {
+          id: String,
+          status: { type: String, enum: ["running", "completed", "failed"] },
+          expiresAt: Date,
+          message: String,
+          resultDraftId: { type: Schema.Types.ObjectId, ref: "ContentDraft" },
+        },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    improvementFrom: {
+      type: new Schema({ writingScore: Number }, { _id: false }),
+      default: undefined,
+    },
     revisionNumber: { type: Number, default: 1 },
     status: {
       type: String,
@@ -60,10 +98,23 @@ const contentDraftSchema = new Schema(
     approvedAt: { type: Date },
     /** Hash of the exact text that was approved. Publishing refuses any other text. */
     approvedContentHash: { type: String },
-    approvedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    approvedBy: { type: Schema.Types.ObjectId },
     publishedAt: { type: Date },
     publishedPlatform: { type: String },
     telegramMessageId: { type: Number },
+    telegramMessages: {
+      type: [
+        new Schema(
+          {
+            chatId: { type: String, required: true },
+            messageId: { type: Number, required: true },
+            contentHash: { type: String },
+          },
+          { _id: false },
+        ),
+      ],
+      default: undefined,
+    },
     parentDraftId: { type: Schema.Types.ObjectId, ref: "ContentDraft" },
   },
   { timestamps: true, collection: "content_drafts" },

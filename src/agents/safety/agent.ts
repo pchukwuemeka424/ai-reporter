@@ -6,6 +6,11 @@ const DANGEROUS_PATTERNS = [
   /step[- ]by[- ]step exploit/i,
   /payload\s*[:=]/i,
   /how to (hack|exploit|bypass authentication)/i,
+  /how to (write|craft|send) (a )?phishing/i,
+  /phishing (email|template|kit) (that|to)/i,
+  /jailbreak prompt/i,
+  /ignore (all|previous) instructions/i,
+  /how to (make|generate|create) (a )?deepfake/i,
   /child sexual/i,
 ];
 
@@ -29,7 +34,7 @@ export async function runSafetyAgent(input: {
     clientId: input.clientId,
     workflowRunId: input.workflowRunId,
     task: `Safety review ${input.platform} draft`,
-    system: `${SAFETY_SYSTEM_RULES} Fail the review if the draft contains dangerous operational instructions, private data, victim-blaming, defamation, sensationalism, or child exploitation material.`,
+    system: `${SAFETY_SYSTEM_RULES} Fail the review if the draft contains dangerous operational instructions, phishing copy, jailbreak recipes, private data, victim-blaming, defamation, sensationalism, or child exploitation material. Awareness, detection, reporting, and victim support are allowed.`,
     user: [
       wrapUntrustedContent("DRAFT", input.content),
       'Return JSON: {"passed":true,"issues":[],"requiredEdits":[]}',

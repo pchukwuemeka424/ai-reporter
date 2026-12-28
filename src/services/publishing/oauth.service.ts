@@ -11,7 +11,6 @@ const TTL = 600;
 interface OAuthState {
   clientId: string;
   platform: "facebook" | "linkedin";
-  userId: string;
 }
 
 interface PageChoice {
@@ -200,7 +199,7 @@ export async function listPendingPages(clientId: string, pendingId: string) {
   };
 }
 
-export async function saveChosenPage(input: { clientId: string; pendingId: string; pageId: string; userId: string }) {
+export async function saveChosenPage(input: { clientId: string; pendingId: string; pageId: string }) {
   await connectDatabase();
   const stored = await getRedis().get(`oauth-pending:${input.pendingId}`);
   if (!stored) throw new UserError("The page list has expired. Connect again.");
@@ -217,7 +216,6 @@ export async function saveChosenPage(input: { clientId: string; pendingId: strin
         encryptedAccessToken: encryptSecret(page.accessToken),
         encryptedRefreshToken: page.refreshToken ? encryptSecret(page.refreshToken) : undefined,
         expiresAt: page.expiresAt ? new Date(page.expiresAt) : undefined,
-        connectedBy: input.userId,
       },
     },
     { upsert: true },
@@ -243,5 +241,6 @@ export async function listSocialAccounts(clientId: string) {
     pageId: account.pageId,
     pageName: account.pageName,
     expiresAt: account.expiresAt,
+    updatedAt: account.updatedAt,
   }));
 }

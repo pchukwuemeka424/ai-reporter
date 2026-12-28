@@ -5,7 +5,7 @@ import { Publication } from "@/models/Publication";
 import { resolvePublication } from "@/services/publishing/publish.service";
 
 export async function GET(request: Request) {
-  return withClient(request, async (_user, client) => {
+  return withClient(request, async (client) => {
     const items = await Publication.find({ clientId: client._id }).sort({ scheduledFor: -1 }).limit(100).lean();
     return jsonOk({ items });
   });
@@ -14,7 +14,7 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   return withClient(
     request,
-    async (user, client) => {
+    async (client) => {
       const body = z
         .object({ publicationId: z.string(), outcome: z.enum(["posted", "not_posted"]) })
         .parse(await request.json());
@@ -23,7 +23,6 @@ export async function POST(request: Request) {
           clientId: String(client._id),
           publicationId: body.publicationId,
           outcome: body.outcome,
-          administratorId: user.id,
         }),
       );
     },
@@ -34,7 +33,7 @@ export async function POST(request: Request) {
 export async function PATCH(request: Request) {
   return withClient(
     request,
-    async (_user, client) => {
+    async (client) => {
       const body = z.object({ publicationId: z.string(), scheduledFor: z.string() }).parse(await request.json());
       const { reschedulePublication } = await import("@/services/publishing/publish.service");
       return jsonOk(

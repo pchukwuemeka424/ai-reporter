@@ -1,15 +1,13 @@
-import { requireAdmin, requireSession } from "@/lib/auth/guards";
 import { assertCsrf } from "@/lib/security/csrf";
 import { rateLimit } from "@/lib/security/rate-limit";
 import { getClientIp, handleRouteError, jsonError } from "@/lib/api/http";
 import { connectDatabase } from "@/lib/database/connection";
 import { loadClient } from "@/lib/clients/scope";
 import type { ClientDocument } from "@/models/Client";
-import type { SessionUser } from "@/types";
 
-export async function withAuth(
+export async function withRequest(
   request: Request,
-  handler: (user: SessionUser) => Promise<Response>,
+  handler: () => Promise<Response>,
   options: { mutate?: boolean; limit?: number } = {},
 ): Promise<Response> {
   try {
@@ -22,11 +20,10 @@ export async function withAuth(
     if (!limited.allowed) {
       return jsonError("Rate limit exceeded", 429);
     }
-    const user = await requireSession();
     if (options.mutate) {
       await assertCsrf(request);
     }
-    return await handler(user);
+    return await handler();
   } catch (error) {
     return handleRouteError(error);
   }
@@ -41,13 +38,12 @@ function clientIdFrom(request: Request): string {
 /** Every client-scoped route reads clientId from the query string. */
 export async function withClient(
   request: Request,
-  handler: (user: SessionUser, client: ClientDocument) => Promise<Response>,
-  options: { mutate?: boolean; limit?: number; admin?: boolean } = {},
+  handler: (client: ClientDocument) => Promise<Response>,
+  options: { mutate?: boolean; limit?: number } = {},
 ): Promise<Response> {
-  return withAuth(
+  return withRequest(
     request,
-    async (user) => {
-      if (options.admin) await requireAdmin();
+    async () => {
       await connectDatabase();
       let clientId: string;
       try {
@@ -56,7 +52,7 @@ export async function withClient(
         return jsonError("Choose a client", 400);
       }
       const client = await loadClient(clientId);
-      return handler(user, client);
+      return handler(client);
     },
     options,
   );

@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { pingDatabase } from "@/lib/database/connection";
 import { pingRedis } from "@/lib/redis/client";
-import { hasLlmCredentials, hasTelegramConfig } from "@/config/env";
+import { hasLiveLlmCredentials, hasLiveTelegramConfig } from "@/services/settings/settings.service";
 
 export async function GET() {
   const checks = {
@@ -24,8 +24,8 @@ export async function GET() {
   }
 
   try {
-    checks.llmConfigured = hasLlmCredentials();
-    checks.telegramConfigured = hasTelegramConfig();
+    checks.llmConfigured = await hasLiveLlmCredentials();
+    checks.telegramConfigured = await hasLiveTelegramConfig();
   } catch {
     // env may be invalid during isolated health probes
   }
@@ -34,7 +34,7 @@ export async function GET() {
   return NextResponse.json(
     {
       ok: healthy,
-      service: "cybershield-intelligence",
+      service: "ai-risk-desk",
       checks,
       timestamp: new Date().toISOString(),
     },

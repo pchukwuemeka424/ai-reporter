@@ -6,8 +6,8 @@ import { readWorkerHeartbeat } from "@/lib/queue/heartbeat";
 export async function GET() {
   try {
     const redis = await pingRedis();
-    const heartbeat = await readWorkerHeartbeat();
-    const counts = await getDailyQueue().getJobCounts();
+    const heartbeat = redis ? await readWorkerHeartbeat() : null;
+    const counts = redis ? await getDailyQueue().getJobCounts() : null;
     const ok = redis && Boolean(heartbeat);
     return NextResponse.json(
       { ok, redis, worker: Boolean(heartbeat), heartbeat, queues: counts, timestamp: new Date().toISOString() },

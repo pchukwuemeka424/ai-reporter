@@ -2,6 +2,11 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis-data:/data
@@ -16,46 +21,82 @@ services:
           memory: 256M
 
   web:
+    image: ai-risk-desk:local
     build:
       context: ..
       dockerfile: docker/Dockerfile
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    init: true
+    stop_grace_period: 20s
     env_file:
       - ../.env
     environment:
+      NODE_ENV: production
+      PORT: "3000"
       REDIS_URL: redis://redis:6379
       APP_URL: ${APP_URL:-http://localhost:3000}
     depends_on:
       redis:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/api/health"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 20s
       timeout: 5s
-      retries: 5
+      retries: 8
+      start_period: 30s
     deploy:
       resources:
         limits:
           memory: 1G
 
   worker:
+    image: ai-risk-desk:local
     build:
       context: ..
       dockerfile: docker/Dockerfile
     restart: unless-stopped
-    command: ["npm", "run", "worker"]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    init: true
+    stop_grace_period: 20s
+    command: ["node", "scripts/supervisor.mjs", "--worker"]
     env_file:
       - ../.env
     environment:
+      NODE_ENV: production
+      PORT: "3000"
       REDIS_URL: redis://redis:6379
     depends_on:
       redis:
         condition: service_healthy
+      web:
+        condition: service_started
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://web:3000/api/health/worker"]
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://web:3000/api/health/worker').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
       interval: 20s
       timeout: 5s
-      retries: 5
+      retries: 8
+      start_period: 30s
     deploy:
       resources:
         limits:
@@ -64,6 +105,11 @@ services:
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
     ports:
       - "80:80"
       - "443:443"

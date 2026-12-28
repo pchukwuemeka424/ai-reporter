@@ -4,6 +4,8 @@ import { logger } from "@/lib/logging/logger";
 import { ingestConfiguredSources, type IntelligenceItem } from "@/lib/research/sources";
 import { IngestionRun } from "@/models/IngestionRun";
 import { ResearchSource } from "@/models/ResearchSource";
+import { RETIRED_SOURCE_KEYS } from "@/config/defaults";
+import { isCveHeadline, isDeskEvidence } from "@/lib/topics/scoring";
 import type { SourceReliability } from "@/types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -18,11 +20,11 @@ function utcDate(now = new Date()): string {
  * Pulls every enabled feed once per UTC day for the whole agency. Later client
  * runs reuse that pull. A failed pull can be retried the same day.
  */
-export async function ensureDailyIngestion(workflowRunId?: string): Promise<void> {
+export async function ensureDailyIngestion(workflowRunId?: string, options: { force?: boolean } = {}): Promise<void> {
   await connectDatabase();
   const date = utcDate();
   const existing = await IngestionRun.findOne({ date }).lean();
-  if (existing?.status === "completed") return;
+  if (existing?.status === "completed" && !options.force) return;
 
   const token = await acquireLock(`ingest:${date}`, 20 * 60 * 1000);
   if (!token) {
@@ -38,7 +40,7 @@ export async function ensureDailyIngestion(workflowRunId?: string): Promise<void
 
   try {
     const again = await IngestionRun.findOne({ date }).lean();
-    if (again?.status === "completed") return;
+    if (again?.status === "completed" && !options.force) return;
     await IngestionRun.updateOne(
       { date },
       { $set: { status: "running", startedAt: new Date(), error: null } },
@@ -60,18 +62,22 @@ export async function ensureDailyIngestion(workflowRunId?: string): Promise<void
 }
 
 /** Stories stored by the shared pull, newest first. */
-export async function loadRecentIntelligence(): Promise<IntelligenceItem[]> {
+export async function loadRecentIntelligence(lookbackDays = LOOKBACK_DAYS): Promise<IntelligenceItem[]> {
   await connectDatabase();
-  const since = new Date(Date.now() - LOOKBACK_DAYS * DAY_MS);
+  const since = new Date(Date.now() - lookbackDays * DAY_MS);
   const sources = await ResearchSource.find({
     lastSeenAt: { $gte: since },
     extractedContent: { $exists: true, $ne: "" },
   })
     .sort({ lastSeenAt: -1 })
-    .limit(400)
+    .limit(lookbackDays > LOOKBACK_DAYS ? 1500 : 400)
     .lean();
 
-  return sources.map((source) => ({
+  return sources
+    .filter((source) => !RETIRED_SOURCE_KEYS.includes(source.sourceKey ?? ""))
+    .filter((source) => !isCveHeadline(source.title, source.extractedContent ?? ""))
+    .filter((source) => isDeskEvidence(source.title, source.extractedContent ?? ""))
+    .map((source) => ({
     title: source.title,
     url: source.url,
     publisher: source.publisher,

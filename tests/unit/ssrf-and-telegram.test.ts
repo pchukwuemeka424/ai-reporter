@@ -15,7 +15,7 @@ describe("telegram callbacks", () => {
   it("signs and rejects tampered callbacks", () => {
     const data = createCallbackData("approve", "abc123", "nonce1");
     expect(parseCallbackData(data)?.action).toBe("approve");
-    expect(parseCallbackData(data.replace("approve", "reject"))).toBeNull();
+    expect(parseCallbackData(data.replace(/^a:/, "r:"))).toBeNull();
   });
 });
 

@@ -9,7 +9,7 @@ const socialAccountSchema = new Schema(
     encryptedAccessToken: { type: String, required: true },
     encryptedRefreshToken: { type: String },
     expiresAt: { type: Date },
-    connectedBy: { type: Schema.Types.ObjectId, ref: "User" },
+    connectedBy: { type: Schema.Types.ObjectId },
   },
   { timestamps: true, collection: "social_accounts" },
 );

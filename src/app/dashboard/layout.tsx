@@ -1,10 +1,18 @@
 import { DashboardShell } from "@/components/dashboard/shell";
+import { LiveProvider } from "@/components/dashboard/live-context";
+import { BrandingProvider } from "@/components/dashboard/branding-context";
 import { ClientProvider } from "@/components/dashboard/client-context";
+import { getAppName } from "@/services/settings/settings.service";
 
-export default function DashboardLayout({ children }: { children: React.ReactNode }) {
+export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
+  const appName = await getAppName();
   return (
     <ClientProvider>
-      <DashboardShell>{children}</DashboardShell>
+    <BrandingProvider appName={appName}>
+      <LiveProvider>
+        <DashboardShell>{children}</DashboardShell>
+      </LiveProvider>
+      </BrandingProvider>
     </ClientProvider>
   );
 }

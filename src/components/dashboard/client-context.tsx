@@ -9,6 +9,10 @@ export interface ClientOption {
   name: string;
   active: boolean;
   timezone: string;
+  generationHour?: number;
+  generationMinute?: number;
+  platforms?: string[];
+  approvers?: string[];
 }
 
 const KEY = "cs_client_id";

@@ -5,6 +5,7 @@ export const QUEUE_NAMES = {
   daily: "daily-content",
   content: "content-revision",
   publish: "publish",
+  automation: "automation",
   deadLetter: "dead-letter",
 } as const;
 
@@ -50,6 +51,15 @@ export function getPublishQueue(): Queue {
     defaultJobOptions: { attempts: 1, removeOnComplete: 100, removeOnFail: 200 },
   });
   return cache.publish;
+}
+
+export function getAutomationQueue(): Queue {
+  const cache = queues();
+  cache.automation ??= new Queue(QUEUE_NAMES.automation, {
+    connection: connection(),
+    defaultJobOptions: { attempts: 1, removeOnComplete: true, removeOnFail: true },
+  });
+  return cache.automation;
 }
 
 export function getDeadLetterQueue(): Queue {
