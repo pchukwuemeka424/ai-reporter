@@ -1,22 +1,20 @@
 import mongoose from "mongoose";
-import { loadClientProfile, owned } from "@/lib/clients/scope";
-import { profileForTopic } from "@/lib/clients/profile";
+import { owned } from "@/lib/clients/scope";
+import { notImproving, notPublishing } from "@/lib/content/post-state";
 import { IMPROVABLE_STATUSES, canImprovePost, isImproving } from "@/lib/content/improvement";
 import { writingPassed } from "@/lib/content/quality";
 import { connectDatabase } from "@/lib/database/connection";
 import { UserError } from "@/lib/errors";
 import { logger } from "@/lib/logging/logger";
-import { retrieveRelevantChunks } from "@/lib/rag/retrieve";
 import { ContentDraft } from "@/models/ContentDraft";
 import { Publication } from "@/models/Publication";
 import { Topic } from "@/models/Topic";
 import { writeAuditLog } from "@/services/audit/audit.service";
 import { scoreDraft } from "@/services/content/scoring.service";
 import { cancelPublicationForDraft } from "@/services/publishing/publish.service";
-import { evidenceFromChunks, loadTopicEvidence } from "@/services/topics/evidence.service";
+import { expireSignOffLinks, isDuplicateKey, recheckDuplicate, replacementUpdate, revisionBrief } from "@/services/content/revision";
 import { runRevisionGraph } from "@/workflows/content-revision/graph";
-import type { PlatformPlan } from "@/workflows/daily-content/graph";
-import type { Platform, QualityScores } from "@/types";
+import type { QualityScores } from "@/types";
 
 const LEASE_MS = 5 * 60_000;
 const MAX_ATTEMPTS = 2;
@@ -26,8 +24,7 @@ function validId(id: string) {
 }
 
 async function checkPublication(draftId: unknown) {
-  const publication = await Publication.findOne({ draftId }).select("status").lean();
-  if (publication && ["publishing", "published", "needs_attention"].includes(publication.status)) {
+  if (await Publication.exists({ draftId, status: { $in: ["publishing", "published", "needs_attention"] } })) {
     throw new UserError("This post has been published or is being published, so it cannot be improved.", 409);
   }
 }
@@ -36,19 +33,13 @@ export async function getImprovement(clientId: string, draftId: string) {
   await connectDatabase();
   validId(draftId);
   const draft = owned(await ContentDraft.findOne({ _id: draftId, clientId }).lean(), "Post not found");
-  const newer = await ContentDraft.exists({
-    clientId,
-    topicId: draft.topicId,
-    platform: draft.platform,
-    revisionNumber: { $gt: draft.revisionNumber ?? 1 },
-  });
   const running = isImproving(draft.improvement);
   const interrupted = draft.improvement?.status === "running" && !running;
   return {
     status: interrupted ? "failed" : draft.improvement?.status ?? "idle",
     message: interrupted ? "The improvement was interrupted. The original post was kept. Try again." : draft.improvement?.message ?? "",
     resultDraftId: draft.improvement?.resultDraftId ? String(draft.improvement.resultDraftId) : null,
-    canImprove: canImprovePost(draft.status) && !newer && !running,
+    canImprove: canImprovePost(draft.status) && !running,
     postStatus: draft.status,
   };
 }
@@ -61,13 +52,6 @@ export async function requestImprovement(clientId: string, draftId: string) {
   if (!canImprovePost(draft.status)) {
     throw new UserError("This post cannot be improved in its current status.", 409);
   }
-  const newer = await ContentDraft.exists({
-    clientId,
-    topicId: draft.topicId,
-    platform: draft.platform,
-    revisionNumber: { $gt: draft.revisionNumber ?? 1 },
-  });
-  if (newer) throw new UserError("A newer version of this post exists. Improve the latest version.", 409);
   await checkPublication(draft._id);
 
   const id = crypto.randomUUID();
@@ -76,11 +60,8 @@ export async function requestImprovement(clientId: string, draftId: string) {
       _id: draft._id,
       clientId,
       status: { $in: IMPROVABLE_STATUSES },
-      $or: [
-        { "improvement.status": { $ne: "running" } },
-        { "improvement.expiresAt": { $lte: new Date() } },
-        { "improvement.expiresAt": null },
-      ],
+      ...notPublishing(),
+      ...notImproving(),
     },
     {
       $set: {
@@ -141,19 +122,14 @@ export async function runImprovement(clientId: string, draftId: string, improvem
     }
 
     const topic = owned(await Topic.findOne({ _id: draft.topicId, clientId }), "Topic not found");
-    const baseProfile = await loadClientProfile(clientId);
-    const profile = profileForTopic(baseProfile, topic);
-    const platform = draft.platform as Platform;
-    const plans = (topic.platformPlans ?? {}) as Partial<Record<Platform, PlatformPlan>>;
-    const plan = plans[platform];
-    const evidence =
-      topic.kind === "evergreen" && !topic.sourceIds?.length
-        ? evidenceFromChunks(await retrieveRelevantChunks(topic.title, { clientId }))
-        : await loadTopicEvidence({ clientId, title: topic.title, description: topic.description, sourceIds: topic.sourceIds });
-    const facts = topic.confirmedFacts?.length ? topic.confirmedFacts : [topic.description];
-    const references = (draft.sourceReferences ?? []) as Array<{ title?: string; url?: string }>;
-    const chosenByPerson = Boolean(topic.ideaBatchId);
-    const workflowRunId = String(draft.workflowRunId ?? draft._id);
+    const brief = await revisionBrief({
+      clientId,
+      workflowRunId: String(draft.workflowRunId ?? draft._id),
+      draft,
+      topic,
+      mode: "improve",
+    });
+    const profile = brief.profile;
 
     const originalScore =
       !draft.scoring?.outdated && typeof draft.qualityScores?.writingScore === "number"
@@ -195,24 +171,10 @@ export async function runImprovement(clientId: string, draftId: string, improvem
         { timestamps: false },
       );
       const candidate = await runRevisionGraph({
-        clientId,
-        profile: plan?.audience ? { ...profile, audience: plan.audience } : profile,
-        workflowRunId,
-        platform,
+        ...brief,
         topicTitle: previousTitle,
-        facts,
-        analysis: topic.analysis || topic.description,
-        angle: topic.angle || topic.title,
-        question: plan?.discussionQuestion || topic.discussionQuestion || "What control will you review first?",
-        hook: chosenByPerson ? topic.hook || "" : "",
-        exampleScenario: plan?.exampleScenario || topic.exampleScenario || "",
-        lockedHook: chosenByPerson ? topic.hook || "" : "",
-        lockedQuestion: chosenByPerson ? topic.discussionQuestion || "" : "",
-        sources: references.map((item) => `${item.title}: ${item.url}`),
-        sourceUrls: references.flatMap((item) => (item.url ? [item.url] : [])),
-        evidenceText: evidence.map((item) => item.extractedText).join("\n\n") || facts.join("\n"),
         instructions: [
-          "Improve this post so its writing is natural, grammatically correct, and professional, aiming for 9 out of 10. Fix every problem in the reviewer feedback. Address one audience and preserve the main point, supported facts, and useful advice.",
+          "Improve this post so it reads like an experienced consultant: substantive, natural and grammatically correct, aiming for 9 out of 10. Fix every problem in the reviewer feedback. Address one audience and preserve the main point, supported facts, and useful advice.",
           `Previous version to improve:\n${previousContent}`,
           previousNotes ? `Reviewer feedback:\n${previousNotes}` : "",
         ]
@@ -247,68 +209,10 @@ export async function runImprovement(clientId: string, draftId: string, improvem
     }
 
     await checkPublication(draft._id);
-    const latest = await ContentDraft.findOne({ clientId, topicId: topic._id, platform })
-      .sort({ revisionNumber: -1 })
-      .select("revisionNumber")
-      .lean();
-    if (latest && (latest.revisionNumber ?? 1) > (draft.revisionNumber ?? 1)) {
-      throw new UserError("A newer version of this post was created. The improvement was not saved.", 409);
-    }
-
-    const quality: QualityScores & { notes?: string } = { ...best.quality };
-    delete quality.notes;
-
-    // Claim the original before creating the new version, so concurrent edits cannot be overwritten.
-    const claimed = await ContentDraft.findOneAndUpdate(
-      {
-        ...lock,
-        fullContent: originalContent,
-        title: originalTitle,
-        status: originalStatus,
-      },
-      {
-        $set: { status: "revision_requested" },
-        $unset: { approvedContentHash: "" },
-      },
-      { returnDocument: "after" },
-    ).lean();
-    if (!claimed) {
-      throw new UserError("The post changed while it was being improved. Your changes were kept.", 409);
-    }
-
-    let created;
-    try {
-      created = await ContentDraft.create({
-        clientId,
-        topicId: topic._id,
-        workflowRunId,
-        platform,
-        title: best.title || draft.title || topic.title,
-        fullContent: best.content,
-        hashtags: best.hashtags?.length ? best.hashtags : draft.hashtags,
-        sourceReferences: draft.sourceReferences,
-        qualityScores: quality,
-        scoring: { scoredAt: new Date(), notes: best.notes, outdated: false, requested: false, attempts: 0 },
-        revisionNumber: (latest?.revisionNumber ?? draft.revisionNumber ?? 1) + 1,
-        status: "pending_approval",
-        factCheckPassed: best.factCheckPassed,
-        safetyPassed: best.safetyPassed,
-        editorialNotes: best.notes,
-        researchDate: draft.researchDate,
-        parentDraftId: draft._id,
-        ...(originalScore !== undefined ? { improvementFrom: { writingScore: originalScore } } : {}),
-      });
-    } catch (error) {
-      await ContentDraft.updateOne(
-        { _id: draft._id, clientId, status: "revision_requested" },
-        {
-          $set: {
-            status: originalStatus,
-            ...(draft.approvedContentHash ? { approvedContentHash: draft.approvedContentHash } : {}),
-          },
-        },
-      );
-      throw error;
+    const check = await recheckDuplicate(brief, best);
+    if (check.duplicate) {
+      await finish("failed", `${check.reason}. The original post was kept.`);
+      return;
     }
 
     const newScore = best.quality.writingScore;
@@ -316,19 +220,29 @@ export async function runImprovement(clientId: string, draftId: string, improvem
       originalScore !== undefined
         ? `Improved version saved. Writing score: ${originalScore}/10 → ${newScore}/10. It is waiting for your approval.`
         : `Improved version saved with a writing score of ${newScore}/10. It is waiting for your approval.`;
-    await ContentDraft.updateOne(
-      lock,
-      {
-        $set: {
-          "improvement.status": "completed",
-          "improvement.message": message,
-          "improvement.resultDraftId": created._id,
-        },
-        $unset: { "improvement.expiresAt": "" },
-      },
-      { timestamps: false },
-    );
+    const update = replacementUpdate(draft, best, brief, originalStatus);
+    if (!best.hashtags?.length) update.$set.hashtags = draft.hashtags ?? [];
+    if (originalScore !== undefined) {
+      delete update.$unset.improvementFrom;
+      update.$set.improvementFrom = { writingScore: originalScore };
+    }
+    update.$set.improvement = { id: improvementId, status: "completed", message, resultDraftId: draft._id };
+
+    const saved = await ContentDraft.findOneAndUpdate(
+      { ...lock, fullContent: originalContent, title: originalTitle, status: originalStatus, ...notPublishing() },
+      update,
+      { returnDocument: "after" },
+    )
+      .lean()
+      .catch((error: unknown) => {
+        if (isDuplicateKey(error)) throw new UserError("Another post already has this text. The original post was kept.", 409);
+        throw error;
+      });
+    if (!saved) {
+      throw new UserError("The post changed while it was being improved. Your changes were kept.", 409);
+    }
     await cancelPublicationForDraft(String(draft._id));
+    await expireSignOffLinks(draft._id);
     const { syncTelegramDraft } = await import("@/lib/telegram/status");
     await syncTelegramDraft(String(draft._id));
     await writeAuditLog({
@@ -336,7 +250,7 @@ export async function runImprovement(clientId: string, draftId: string, improvem
       action: "improve",
       resourceType: "content_draft",
       resourceId: String(draft._id),
-      details: { improvedDraftId: String(created._id), previousScore: originalScore, newScore },
+      details: { revisionNumber: saved.revisionNumber, previousScore: originalScore, newScore },
     }).catch((error) => logger.error({ err: error }, "Could not record post improvement"));
   } catch (error) {
     logger.error({ err: error, draftId }, "Post improvement failed");

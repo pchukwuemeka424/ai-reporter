@@ -4,7 +4,7 @@ import { extractJsonObject, withRetry } from "@/lib/llm/http";
 import { completeWithProvider, embedWithProvider, resolveEmbeddingProvider } from "@/lib/llm/providers";
 import { isNonRetryableCostError } from "@/lib/llm/budget-error";
 import { meteredCompletion, meteredEmbedding } from "@/services/costs/budget.service";
-import type { LlmCompletionRequest, LlmCompletionResult } from "@/lib/llm/types";
+import type { EmbeddingResult, LlmCompletionRequest, LlmCompletionResult } from "@/lib/llm/types";
 import { getModelForAgent, getModelForRole, getSavedProvider, getSettings } from "@/services/settings/settings.service";
 import type { LlmRole } from "@/types";
 
@@ -95,7 +95,18 @@ export async function completeJson<T>(
   throw lastError instanceof Error ? lastError : new Error("Model returned an unexpected format");
 }
 
+let embedOverride: ((texts: string[]) => Promise<EmbeddingResult>) | null = null;
+
+export function setEmbedOverride(override: ((texts: string[]) => Promise<EmbeddingResult>) | null): void {
+  embedOverride = override;
+}
+
+export function hasEmbedOverride(): boolean {
+  return embedOverride !== null;
+}
+
 export async function embedTexts(texts: string[]) {
+  if (embedOverride) return embedOverride(texts);
   const env = getEnv();
   return withRetry(
     async () => {

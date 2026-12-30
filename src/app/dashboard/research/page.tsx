@@ -78,9 +78,9 @@ interface ResearchPayload {
 
 const TABS: Array<{ key: ResearchTab; label: string; icon: typeof Radio }> = [
   { key: "latest", label: "Latest Evidence", icon: Radio },
-  { key: "ai", label: "AI Attacker & LLM Risk", icon: Cpu },
-  { key: "business", label: "Business AI Risk", icon: Target },
-  { key: "safety", label: "Deepfake, Schools & Safety", icon: Shield },
+  { key: "ai", label: "AI", icon: Cpu },
+  { key: "business", label: "Business", icon: Target },
+  { key: "safety", label: "Deepfakes & Online Safety", icon: Shield },
   { key: "registry", label: "Source Registry", icon: Layers3 },
 ];
 
@@ -319,7 +319,7 @@ export default function ResearchPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#10284a] dark:text-white">Desk Evidence</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Source material for original AI-risk reporting. Headlines here are evidence, not the story.
+            Source material on technology, cybersecurity and AI. Each post is written from evidence collected here.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -342,7 +342,7 @@ export default function ResearchPage() {
         {[
           { label: "New Developments", value: stats?.newDevelopments ?? "—", hint: stats ? `↑ ${stats.newToday} today` : "Last 7 days", icon: Layers3, tone: "bg-[#e8f1ff] text-[#2563eb]" },
           { label: "Safety & Schools", value: stats?.safetyUpdates ?? "—", hint: "Deepfake and child safety", icon: Shield, tone: "bg-[#fdecec] text-[#dc2626]" },
-          { label: "AI Security Updates", value: stats?.aiSecurityUpdates ?? "—", hint: stats ? `↑ ${stats.aiToday} today` : "AI risk", icon: Cpu, tone: "bg-[#f3eefe] text-[#7c3aed]" },
+          { label: "AI Updates", value: stats?.aiSecurityUpdates ?? "—", hint: stats ? `↑ ${stats.aiToday} today` : "AI", icon: Cpu, tone: "bg-[#f3eefe] text-[#7c3aed]" },
           { label: "Verified Sources", value: stats?.verifiedSources ?? "—", hint: stats ? `${stats.sourcesEnabled} enabled, ${stats.sourcesDisabled} disabled` : "Registry", icon: FileText, tone: "bg-[#e8f1ff] text-[#2563eb]" },
           { label: "Topic Opportunities", value: stats?.topicOpportunities ?? "—", hint: "Scored & ready", icon: Target, tone: "bg-[#e9f9ef] text-[#16a34a]" },
         ].map((card) => (

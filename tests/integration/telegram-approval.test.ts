@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import mongoose from "mongoose";
 import { startTestDatabase, stopTestDatabase } from "../helpers/database";
-import { createTestClient } from "../helpers/client";
+import { createTestClient, nextFixtureDate } from "../helpers/client";
 
 type Button = { text: string; callback_data: string };
 type Body = {
@@ -86,26 +86,23 @@ vi.mock("@/services/settings/settings.service", async (importOriginal) => {
 vi.mock("@/services/content/content.service", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/services/content/content.service")>();
   const { ContentDraft } = await import("@/models/ContentDraft");
+  const { GenerationRejectedError } = await import("@/lib/errors");
+  const { fingerprintPostText } = await import("@/lib/content/post-text");
   return {
     ...actual,
     reviseDraft: async (options: Parameters<typeof actual.reviseDraft>[0]) => {
       if (state.revision === "error") throw new Error("Generation failed");
-      const original = await ContentDraft.findById(options.draftId);
-      const failed = state.revision === "failed_checks";
-      const created = await ContentDraft.create({
-        clientId: original!.clientId,
-        topicId: original!.topicId,
-        workflowRunId: options.workflowRunId,
-        platform: original!.platform,
-        fullContent: "A newly generated version of this post. " + "Additional detail. ".repeat(300) + "END OF NEW VERSION",
-        revisionNumber: (original!.revisionNumber ?? 1) + 1,
-        parentDraftId: original!._id,
-        status: failed ? "fact_check_failed" : "pending_approval",
-        factCheckPassed: !failed,
-        safetyPassed: true,
-      });
-      await ContentDraft.updateOne({ _id: original!._id }, { $set: { status: "revision_requested" } });
-      return created;
+      if (state.revision === "failed_checks") throw new GenerationRejectedError("Unsupported claim");
+      const fullContent = "A newly generated version of this post. " + "Additional detail. ".repeat(100) + "END OF NEW VERSION";
+      return ContentDraft.findOneAndUpdate(
+        { _id: options.draftId },
+        {
+          $set: { fullContent, contentFingerprint: fingerprintPostText(fullContent), status: "pending_approval", workflowRunId: options.workflowRunId },
+          $inc: { revisionNumber: 1 },
+          $unset: { revisionFrom: "", revisionRequestedAt: "" },
+        },
+        { returnDocument: "after" },
+      );
     },
   };
 });
@@ -153,11 +150,13 @@ beforeEach(async () => {
 });
 
 async function makeDraft(overrides: Record<string, unknown> = {}) {
+  const scheduledDate = nextFixtureDate();
   return ContentDraft.create({
     clientId,
     topicId: new mongoose.Types.ObjectId(),
     platform: "linkedin",
-    fullContent: "This is a verified draft that is ready for review in Telegram.",
+    scheduledDate,
+    fullContent: `This is a verified draft for ${scheduledDate} that is ready for review in Telegram.`,
     status: "pending_approval",
     factCheckPassed: true,
     safetyPassed: true,
@@ -205,7 +204,7 @@ function edits() {
 describe("Telegram draft approval", () => {
   it("creates short signed buttons for real draft IDs and accepts legacy buttons", () => {
     const id = String(new mongoose.Types.ObjectId());
-    for (const action of ["approve", "reject", "regenerate", "edit", "view_sources"]) {
+    for (const action of ["approve", "reject", "regenerate", "edit", "view_sources", "edit_text", "ask_delete", "delete"]) {
       const data = createCallbackData(action, id, "0123456789abcdef");
       expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64);
       expect(parseCallbackData(data)).toEqual({ action, draftId: id, nonce: "0123456789abcdef" });
@@ -216,7 +215,7 @@ describe("Telegram draft approval", () => {
     expect(parseCallbackData(`${legacy}:${signCallback(legacy)}`)?.action).toBe("approve");
   });
 
-  it("approves one platform, schedules publication, and updates every Telegram copy", async () => {
+  it("approves one post, schedules publication, and updates every Telegram copy", async () => {
     const topicId = new mongoose.Types.ObjectId();
     const draft = await makeDraft({ topicId });
     const other = await makeDraft({ topicId, platform: "facebook" });
@@ -345,24 +344,69 @@ describe("Telegram draft approval", () => {
     expect((await ContentDraft.findById(draft._id))?.status).toBe("regenerating");
     expect(state.jobs).toHaveLength(1);
     await runRevisionJob(state.jobs[0]);
-    const revised = await ContentDraft.findOne({ parentDraftId: draft._id });
+    const revised = await ContentDraft.findById(draft._id);
     expect(revised?.status).toBe("pending_approval");
+    expect(await ContentDraft.countDocuments({ clientId })).toBe(1);
     expect(texts()).toContain("END OF NEW VERSION");
     await click(old);
-    expect((await ContentDraft.findById(draft._id))?.status).toBe("revision_requested");
+    expect((await ContentDraft.findById(draft._id))?.status).toBe("pending_approval");
     await click(button("APPROVE"));
     expect((await ContentDraft.findById(revised!._id))?.status).toBe("approved");
   });
 
-  it("offers only regeneration and rejection when a new version fails checks", async () => {
+  it("keeps the previous version when a new version fails checks", async () => {
     const draft = await makeDraft();
     await sendDraftForApproval(String(draft._id), "12345");
     await click(button("REGENERATE"));
     state.revision = "failed_checks";
     await runRevisionJob(state.jobs[0]);
-    expect(buttons().map((item) => item.text)).toEqual(["REGENERATE", "REJECT"]);
+    const kept = await ContentDraft.findById(draft._id);
+    expect(kept?.fullContent).toBe(draft.fullContent);
+    expect(kept?.error).toContain("Unsupported claim");
     await click(button("REJECT"));
-    expect((await ContentDraft.findOne({ parentDraftId: draft._id }))?.status).toBe("rejected");
+    expect((await ContentDraft.findById(draft._id))?.status).toBe("rejected");
+  });
+
+  it("regenerates a rejected post on request", async () => {
+    const draft = await makeDraft();
+    await sendDraftForApproval(String(draft._id), "12345");
+    await click(button("REJECT"));
+    expect(state.jobs).toHaveLength(0);
+    await click(button("REGENERATE", edits().at(-1)));
+    expect(state.jobs).toHaveLength(1);
+    await runRevisionJob(state.jobs[0]);
+    expect((await ContentDraft.findById(draft._id))?.status).toBe("pending_approval");
+  });
+
+  it("saves a direct text edit and shows the post by date", async () => {
+    const say = (text: string) => handleTelegramUpdate({ message: { chat: { id: 12345 }, from: { id: 12345 }, text } });
+    const draft = await makeDraft({ title: "Calendar entry" });
+    await say(`/post ${draft.scheduledDate}`);
+    expect(texts()).toContain(`Date: ${draft.scheduledDate}`);
+    expect(texts()).toContain("Status: Pending approval");
+    await click(button("EDIT"));
+    await say("Too short");
+    expect(texts()).toContain("Send the corrected text");
+    const edited = "This replacement text was typed directly into Telegram by the reviewer.";
+    await say(edited);
+    expect((await ContentDraft.findById(draft._id))?.fullContent).toBe(edited);
+    await click(button("APPROVE"));
+    state.calls = [];
+    await say("/calendar");
+    expect(texts()).toContain(`${draft.scheduledDate} · Approved via Telegram`);
+  });
+
+  it("deletes a post only after confirmation", async () => {
+    const draft = await makeDraft();
+    await sendDraftForApproval(String(draft._id), "12345");
+    const approve = button("APPROVE");
+    await click(button("DELETE"));
+    expect(await ContentDraft.exists({ _id: draft._id })).toBeTruthy();
+    await click(button("CONFIRM DELETE"));
+    expect(await ContentDraft.exists({ _id: draft._id })).toBeNull();
+    expect(buttons(edits().at(-1))[0].text).toBe("DELETED");
+    await click(approve);
+    expect(state.calls.some((call) => call.method === "answerCallbackQuery" && call.body.text === "This post was deleted")).toBe(true);
   });
 
   it("restores the original draft when regeneration fails", async () => {

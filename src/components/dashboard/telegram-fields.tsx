@@ -47,6 +47,7 @@ export function TelegramCredentialFields({
   const [error, setError] = useState("");
   const [looking, setLooking] = useState(false);
   const [startUrl, setStartUrl] = useState("");
+  const [waiting, setWaiting] = useState(false);
   const idsRef = useRef(ids);
   const onIdsChangeRef = useRef(onIdsChange);
 
@@ -71,6 +72,7 @@ export function TelegramCredentialFields({
         setError("");
         setHint(result.hint);
         setStartUrl(result.startUrl ?? "");
+        setWaiting(result.userIds.length === 0);
         if (result.userIds.length) {
           onIdsChangeRef.current(mergeIds(idsRef.current, result.userIds));
           return true;
@@ -81,7 +83,7 @@ export function TelegramCredentialFields({
         const message = caught instanceof Error ? caught.message : "Could not read Telegram users.";
         const fatal = /does not look valid|rejected this bot token|Enter a Telegram bot token/i.test(message);
         setHint("");
-        setError(fatal ? message : "Could not reach Telegram. Retrying…");
+        setError(fatal || /Retrying/.test(message) ? message : "Could not reach Telegram. Retrying…");
         return fatal;
       } finally {
         if (!cancelled) setLooking(false);
@@ -127,7 +129,7 @@ export function TelegramCredentialFields({
         />
         {showStatus && looking ? <p className="text-xs text-muted-foreground">Looking up Telegram user IDs…</p> : null}
         {showStatus && hint ? <p className="text-xs text-muted-foreground">{hint}</p> : null}
-        {showStatus && startUrl && !ids.trim() ? (
+        {showStatus && startUrl && (waiting || !ids.trim()) ? (
           <a className="text-xs font-medium text-[#1d4ed8] underline" href={startUrl} target="_blank" rel="noreferrer">
             Open the bot and tap Start
           </a>

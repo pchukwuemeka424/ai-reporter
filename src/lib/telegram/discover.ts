@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
+import { getEnv } from "@/config/env";
 import { UserError } from "@/lib/errors";
 import { logger } from "@/lib/logging/logger";
+import { readWorkerHeartbeat } from "@/lib/queue/heartbeat";
 import { redisCommand } from "@/lib/redis/client";
 import { isTelegramBotToken, telegramApi } from "@/lib/telegram/client";
 import { sleep } from "@/lib/utils";
-import { resolveProviderSecret } from "@/services/settings/settings.service";
+import { hasLiveTelegramConfig, resolveProviderSecret } from "@/services/settings/settings.service";
 
 const SEEN_TTL_SECONDS = 7 * 24 * 60 * 60;
+const WORKER_WAIT_ATTEMPTS = 10;
+const WORKER_WAIT_INTERVAL_MS = 1000;
 
 export interface TelegramDiscoveredUser {
   id: string;
@@ -170,9 +174,28 @@ async function peekUpdates(token: string): Promise<TelegramUpdate[]> {
   return [];
 }
 
+/** Telegram allows one getUpdates reader per bot, so leave polling to the worker when it owns this bot. */
+async function isPolledByWorker(token: string, savedToken: string | undefined): Promise<boolean> {
+  if (!savedToken || token !== savedToken.trim() || !getEnv().TELEGRAM_POLLING) return false;
+  try {
+    return Boolean(await readWorkerHeartbeat()) && (await hasLiveTelegramConfig());
+  } catch {
+    return false;
+  }
+}
+
+/** The worker records everyone who messages the bot. Wait briefly for the first one. */
+async function waitForSeenUsers(token: string): Promise<void> {
+  for (let attempt = 0; attempt < WORKER_WAIT_ATTEMPTS; attempt += 1) {
+    if ((await readSeenUsers(token)).length) return;
+    await sleep(WORKER_WAIT_INTERVAL_MS);
+  }
+}
+
 export async function discoverTelegramUsers(rawToken?: string): Promise<TelegramDiscoverResult> {
   const provided = rawToken?.trim();
-  const token = provided || (await resolveProviderSecret("telegram"));
+  const savedToken = await resolveProviderSecret("telegram");
+  const token = provided || savedToken;
   if (!token) {
     throw new UserError("Enter a Telegram bot token first.");
   }
@@ -189,13 +212,20 @@ export async function discoverTelegramUsers(rawToken?: string): Promise<Telegram
   }
 
   let updates: TelegramUpdate[] = [];
-  try {
-    updates = await peekUpdates(token);
-  } catch (error) {
-    const seen = await readSeenUsers(token);
-    if (seen.length === 0) {
-      const message = error instanceof Error ? error.message : "Could not read Telegram users";
-      throw new UserError(message === "fetch failed" ? "Could not reach Telegram. Retrying…" : message);
+  if (await isPolledByWorker(token, savedToken)) {
+    await waitForSeenUsers(token);
+  } else {
+    try {
+      updates = await peekUpdates(token);
+    } catch (error) {
+      const seen = await readSeenUsers(token);
+      if (seen.length === 0) {
+        const message = error instanceof Error ? error.message : "Could not read Telegram users";
+        if (/conflict|terminated by other getUpdates/i.test(message)) {
+          throw new UserError("Another app is reading messages for this bot. Stop it or enter your user ID manually. Retrying…");
+        }
+        throw new UserError(message === "fetch failed" ? "Could not reach Telegram. Retrying…" : message);
+      }
     }
   }
   const seen = await readSeenUsers(token);

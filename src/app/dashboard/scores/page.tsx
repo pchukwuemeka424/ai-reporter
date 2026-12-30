@@ -10,6 +10,7 @@ import { apiGet, apiSend } from "@/lib/api/client";
 import { useClient, withClientId } from "@/components/dashboard/client-context";
 import { PageHeader } from "@/components/dashboard/page-header";
 import { ImprovePost } from "@/components/dashboard/improve-post";
+import { PostError, PostMeta } from "@/components/dashboard/post-status";
 import type { ImprovementState } from "@/lib/content/improvement";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,6 +25,12 @@ interface Post {
   id: string;
   title: string;
   platform: "facebook" | "linkedin";
+  platforms?: string[];
+  scheduledDate?: string | null;
+  approvalStatus?: string | null;
+  approvalSource?: string | null;
+  publishingStatus?: string | null;
+  postError?: string;
   fullContent: string;
   hashtags: string[];
   status: string;
@@ -62,6 +69,7 @@ interface ScoresPayload {
 }
 
 const CRITERIA = [
+  ["depth", "Depth"],
   ["factualAccuracy", "Factual accuracy"],
   ["timeliness", "Relevance & timeliness"],
   ["engagement", "Engagement potential"],
@@ -69,13 +77,6 @@ const CRITERIA = [
   ["clarity", "Clarity"],
   ["sourceQuality", "Source quality"],
 ] as const;
-
-function statusLabel(status: string) {
-  if (status === "pending_approval") return "Pending approval";
-  if (status === "manually_published") return "Published";
-  const text = status.replaceAll("_", " ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
 
 export default function PostScoresPage() {
   const { clientId } = useClient();
@@ -85,16 +86,15 @@ export default function PostScoresPage() {
 function ClientPostScores({ clientId }: { clientId: string }) {
   const queryClient = useQueryClient();
   const action = useAction();
-  const [platform, setPlatform] = useState("all");
   const [filter, setFilter] = useState("all");
   const [search, setSearch] = useState("");
   const [sort, setSort] = useState("newest");
   const [page, setPage] = useState(1);
   const [expanded, setExpanded] = useState<string | null>(null);
 
-  const params = new URLSearchParams({ platform, filter, search, sort, page: String(page) });
+  const params = new URLSearchParams({ filter, search, sort, page: String(page) });
   const query = useQuery({
-    queryKey: ["post-scores", clientId, platform, filter, search, sort, page],
+    queryKey: ["post-scores", clientId, filter, search, sort, page],
     enabled: Boolean(clientId),
     queryFn: () => apiGet<ScoresPayload>(withClientId(`/api/content/scores?${params}`, clientId)),
     refetchInterval: (current) => {
@@ -129,7 +129,7 @@ function ClientPostScores({ clientId }: { clientId: string }) {
     <div className="flex min-w-0 flex-col gap-4">
       <PageHeader
         title="Post Scores"
-        description="See how every generated post scores for writing and overall quality, including earlier revisions."
+        description="See how the current version of each daily post scores for writing, depth and overall quality."
         actions={
           <>
             <Button
@@ -188,18 +188,6 @@ function ClientPostScores({ clientId }: { clientId: string }) {
             setPage(1);
           }}
         />
-        <NativeSelect
-          aria-label="Platform filter"
-          value={platform}
-          onChange={(event) => {
-            setPlatform(event.target.value);
-            setPage(1);
-          }}
-        >
-          <option value="all">All platforms</option>
-          <option value="linkedin">LinkedIn</option>
-          <option value="facebook">Facebook</option>
-        </NativeSelect>
         <NativeSelect
           aria-label="Score filter"
           value={filter}
@@ -299,18 +287,9 @@ function PostCard({
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div className="min-w-0 flex-1">
           <h2 className="font-medium break-words">{post.title}</h2>
-          <div className="mt-1 flex flex-wrap gap-x-2 gap-y-1 text-xs text-muted-foreground">
-            <span>{post.platform === "linkedin" ? "LinkedIn" : "Facebook"}</span>
-            <span>·</span>
-            <span>Revision {post.revisionNumber}</span>
-            <span>·</span>
-            <span>{statusLabel(post.status)}</span>
-            {hydrated && post.createdAt ? (
-              <>
-                <span>·</span>
-                <span>{format(new Date(post.createdAt), "d MMM yyyy")}</span>
-              </>
-            ) : null}
+          <div className="mt-1.5 flex flex-wrap items-center gap-3">
+            <PostMeta post={post} />
+            {post.revisionNumber > 1 ? <span className="text-xs text-muted-foreground">Version {post.revisionNumber}</span> : null}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-4">
@@ -364,6 +343,7 @@ function PostCard({
         className="mt-3"
       />
 
+      {post.postError ? <div className="mt-2"><PostError error={post.postError} /></div> : null}
       {post.error ? <p className="mt-2 text-sm text-destructive">{post.error}</p> : null}
 
       {expanded ? (

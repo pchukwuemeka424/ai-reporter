@@ -3,6 +3,7 @@ import { telegramApi } from "@/lib/telegram/client";
 import { sendDraftForApproval } from "@/lib/telegram/bot";
 import { recordLiveEvent, redact } from "@/lib/live/events";
 import { AutomationDelivery, Newsletter } from "@/models/Automation";
+import { dailyKeyFor } from "@/lib/content/post-state";
 import { ContentDraft } from "@/models/ContentDraft";
 import { Client } from "@/models/Client";
 import { getAuthorizedTelegramUserIds, resolveProviderSecret } from "@/services/settings/settings.service";
@@ -157,16 +158,7 @@ export async function deliver(input: {
   }
 }
 
-/** Uses the latest revision of each draft so superseded text is not delivered. */
-export async function latestDrafts(clientId: string, topicIds: unknown[]) {
-  const drafts = await ContentDraft.find({ clientId, topicId: { $in: topicIds } })
-    .sort({ revisionNumber: -1 })
-    .lean();
-  const seen = new Set<string>();
-  return drafts.filter((draft) => {
-    const key = `${String(draft.topicId)}:${draft.platform}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+/** The one post saved for this date, whether the scheduler or a person created it. */
+export async function postForDate(clientId: string, date: string) {
+  return ContentDraft.findOne({ clientId, dailyKey: dailyKeyFor(clientId, date) }).lean();
 }

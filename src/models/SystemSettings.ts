@@ -1,4 +1,5 @@
 import mongoose, { Schema, model, models, type InferSchemaType } from "mongoose";
+import { DEFAULT_AUDIENCE, DEFAULT_BRAND_VOICE, DEFAULT_REGION, DEFAULT_TECHNICAL_DEPTH } from "@/config/defaults";
 
 const systemSettingsSchema = new Schema(
   {
@@ -12,12 +13,12 @@ const systemSettingsSchema = new Schema(
     maxRevisionAttempts: { type: Number, default: 3 },
     publishingPaused: { type: Boolean, default: false },
     automation: { type: Schema.Types.Mixed, default: undefined },
-    writingTone: { type: String, default: "professional-educational" },
-    audience: { type: String, default: "business leaders and everyday users" },
-    technicalDepth: { type: String, default: "accessible" },
+    writingTone: { type: String, default: DEFAULT_BRAND_VOICE },
+    audience: { type: String, default: DEFAULT_AUDIENCE },
+    technicalDepth: { type: String, default: DEFAULT_TECHNICAL_DEPTH },
     postLength: { type: String, default: "medium" },
-    regionalRelevance: { type: String, default: "global" },
-    hashtagPreferences: { type: [String], default: ["#CyberSecurity", "#AI", "#DataProtection"] },
+    regionalRelevance: { type: String, default: DEFAULT_REGION },
+    hashtagPreferences: { type: [String], default: [] },
     appName: { type: String, default: "AI Risk Desk" },
     logo: {
       data: { type: Buffer },

@@ -4,27 +4,29 @@ import {
   qualityOutputSchema,
   strategyOutputSchema,
   verificationOutputSchema,
+  writerOutputSchema,
 } from "@/agents/schemas";
 
 describe("agent output schemas", () => {
-  it("accepts boolean suitability notes from the strategy model", () => {
+  it("accepts a plan without a question or example", () => {
     const parsed = strategyOutputSchema.parse({
       audience: "School leaders",
       angle: "Ask who is accountable",
-      timeliness: true,
-      engagementOpportunity: ["Ask a question", "Invite a reply"],
-      originality: "Desk-originated",
-      facebookSuitability: true,
-      linkedinSuitability: false,
-      discussionQuestion: "Who signs off on classroom AI tools?",
+      takeaway: ["Name an owner", "Review it"],
+      discussionQuestion: null,
+      exampleScenario: null,
     });
 
     expect(parsed.hook).toBe("");
     expect(parsed.exampleScenario).toBe("");
-    expect(parsed.facebookSuitability).toBe("true");
-    expect(parsed.linkedinSuitability).toBe("false");
-    expect(parsed.timeliness).toBe("true");
-    expect(parsed.engagementOpportunity).toContain("Ask a question");
+    expect(parsed.discussionQuestion).toBe("");
+    expect(parsed.requiredRegions).toEqual([]);
+    expect(parsed.takeaway).toContain("Name an owner");
+  });
+
+  it("requires the writer to return real text", () => {
+    expect(writerOutputSchema.safeParse({ content: { body: "text" } }).success).toBe(false);
+    expect(writerOutputSchema.safeParse({ content: "   " }).success).toBe(false);
   });
 
   it("keeps the words when list items arrive as objects", () => {
@@ -59,6 +61,7 @@ describe("agent output schemas", () => {
 
     const quality = qualityOutputSchema.parse({
       factualAccuracy: "88",
+      depth: "82",
       timeliness: 80,
       engagement: "79",
       originality: 84,

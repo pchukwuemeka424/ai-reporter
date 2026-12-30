@@ -1,6 +1,6 @@
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { RETIRED_PILLAR_KEYS } from "@/config/defaults";
-import { isCveHeadline } from "@/lib/topics/scoring";
+import { postPlatforms } from "@/lib/content/post-state";
 import { withClient } from "@/lib/api/guarded";
 import { jsonOk } from "@/lib/api/http";
 import { ContentDraft } from "@/models/ContentDraft";
@@ -28,12 +28,20 @@ function changePct(current: number, previous: number) {
 
 interface GroupedDraft {
   id: string;
-  platform: "facebook" | "linkedin";
+  platforms: string[];
+  scheduledDate?: string;
+  approvalStatus?: string;
+  approvalSource?: string;
+  approvedAt?: Date;
+  publishingStatus?: string;
+  error?: string;
+  previous?: { revisionNumber: number; fullContent: string };
   status: string;
   fullContent: string;
   hashtags: string[];
   qualityScores?: {
     factualAccuracy?: number;
+    depth?: number;
     timeliness?: number;
     engagement?: number;
     originality?: number;
@@ -66,7 +74,7 @@ export async function GET(request: Request) {
     const range = monthBounds(client.timezone || "Europe/London");
     const [drafts, pillars, pendingReview, approved, approvedThisMonth, approvedLastMonth, inRevision, rejectedThisMonth, publishedManual] =
       await Promise.all([
-        ContentDraft.find({ clientId }).sort({ revisionNumber: -1, createdAt: -1 }).lean(),
+        ContentDraft.find({ clientId }).sort({ scheduledDate: -1, createdAt: -1 }).lean(),
         ContentPillar.find().lean(),
         ContentDraft.countDocuments({ clientId, status: "pending_approval" }),
         ContentDraft.countDocuments({ clientId, status: "approved" }),
@@ -74,27 +82,23 @@ export async function GET(request: Request) {
         ContentDraft.countDocuments({ clientId, status: "approved", approvedAt: { $gte: range.previousStart, $lt: range.start } }),
         ContentDraft.countDocuments({ clientId, status: { $in: ["revision_requested", "regenerating"] } }),
         ContentDraft.countDocuments({ clientId, status: "rejected", updatedAt: { $gte: range.start, $lt: range.end } }),
-        ContentDraft.countDocuments({ clientId, status: "manually_published" }),
+        ContentDraft.countDocuments({ clientId, status: { $in: ["published", "manually_published"] } }),
       ]);
 
-    const latest = new Map<string, (typeof drafts)[number]>();
-    for (const draft of drafts) {
-      const key = `${String(draft.topicId)}:${draft.platform}`;
-      if (!latest.has(key)) latest.set(key, draft);
-    }
-    const topicIds = [...new Set([...latest.values()].map((draft) => String(draft.topicId)))];
+    const topicIds = [...new Set(drafts.map((draft) => String(draft.topicId)))];
     const topics = topicIds.length ? await Topic.find({ clientId, _id: { $in: topicIds } }).lean() : [];
     const topicById = new Map(topics.map((topic) => [String(topic._id), topic]));
     const pillarName = new Map(pillars.map((pillar) => [pillar.key, pillar.name]));
 
-    const grouped = new Map<string, GroupedTopic>();
-
-    for (const draft of latest.values()) {
+    const items: GroupedTopic[] = [];
+    for (const draft of drafts) {
       const topic = topicById.get(String(draft.topicId));
-      const topicId = String(draft.topicId);
-      const current: GroupedTopic = grouped.get(topicId) ?? {
-        topicId,
-        title: topic?.title ?? draft.title ?? "Untitled draft",
+      if (topic && (topic.status === "archived" || RETIRED_PILLAR_KEYS.includes(topic.pillarKey))) continue;
+      const previous = draft.revisions?.at(-1);
+      const current: GroupedTopic = {
+        // Each post is its own entry.
+        topicId: String(draft._id),
+        title: draft.title || topic?.title || "Untitled post",
         pillarKey: topic?.pillarKey ?? "",
         pillarName: topic?.pillarKey ? (pillarName.get(topic.pillarKey) ?? topic.pillarKey) : "Unassigned",
         updatedAt: draft.updatedAt ?? draft.createdAt ?? new Date(0),
@@ -102,7 +106,14 @@ export async function GET(request: Request) {
       };
       current.drafts.push({
         id: String(draft._id),
-        platform: draft.platform as "facebook" | "linkedin",
+        platforms: postPlatforms(draft),
+        scheduledDate: draft.scheduledDate,
+        approvalStatus: draft.approvalStatus,
+        approvalSource: draft.approvalSource,
+        approvedAt: draft.approvedAt,
+        publishingStatus: draft.publishingStatus,
+        error: draft.error,
+        previous: previous ? { revisionNumber: previous.revisionNumber ?? 1, fullContent: previous.fullContent ?? "" } : undefined,
         status: draft.status,
         fullContent: draft.fullContent,
         hashtags: draft.hashtags ?? [],
@@ -120,24 +131,8 @@ export async function GET(request: Request) {
         createdAt: draft.createdAt,
         updatedAt: draft.updatedAt,
       });
-      const stamp = draft.updatedAt ?? draft.createdAt;
-      if (stamp && stamp > current.updatedAt) current.updatedAt = stamp;
-      grouped.set(topicId, current);
+      items.push(current);
     }
-
-    const items = [...grouped.values()]
-      .filter((item) => {
-        const topic = topicById.get(item.topicId);
-        if (!topic) return !isCveHeadline(item.title);
-        if (topic.status === "archived" || RETIRED_PILLAR_KEYS.includes(topic.pillarKey)) return false;
-        return !isCveHeadline(topic.title, topic.description || "");
-      })
-      .map((item) => ({
-        ...item,
-        drafts: item.drafts.sort((a, b) => (a.platform === "linkedin" ? -1 : 1) - (b.platform === "linkedin" ? -1 : 1)),
-        updatedAt: item.updatedAt,
-      }))
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
     return jsonOk({
       stats: {

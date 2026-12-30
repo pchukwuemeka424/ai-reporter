@@ -14,6 +14,11 @@ const scheduledJobSchema = new Schema(
       index: true,
     },
     retryCount: { type: Number, default: 0 },
+    /** Explicit retries a person requested for this date. */
+    manualRetries: { type: Number, default: 0 },
+    leaseToken: { type: String },
+    leaseUntil: { type: Date },
+    draftId: { type: Schema.Types.ObjectId, ref: "ContentDraft" },
     bullJobId: { type: String },
     /** Topics already drafted by this job, so a retry does not produce extra posts. */
     topicIds: { type: [{ type: Schema.Types.ObjectId, ref: "Topic" }], default: [] },

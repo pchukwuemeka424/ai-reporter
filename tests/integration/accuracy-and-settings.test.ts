@@ -4,7 +4,7 @@ import { ResearchSourceRegistry } from "@/models/ResearchSourceRegistry";
 import { SystemSettings } from "@/models/SystemSettings";
 import { Topic } from "@/models/Topic";
 import { decryptSecret } from "@/lib/security/encryption";
-import { generateDraftsForTopic } from "@/services/content/content.service";
+import { generateDraftForTopic } from "@/services/content/content.service";
 import { ensureDefaults, settingsPatchSchema, updateSettings } from "@/services/settings/settings.service";
 import { startTestDatabase, stopTestDatabase } from "../helpers/database";
 import { createTestClient } from "../helpers/client";
@@ -21,6 +21,7 @@ function source(name: string) {
     publisher: "Example",
     title: name,
     retrievedAt: new Date(),
+    publishedAt: new Date(),
     extractedContent: `Body of ${name}. `.repeat(20),
     contentHash: name,
     verificationStatus: "unverified",
@@ -43,13 +44,11 @@ describe("citations", () => {
     });
 
     const prompts = installFakeLlm({ sources: ["S1"] });
-    const { drafts } = await generateDraftsForTopic(String(client._id), String(topic._id), "0123456789abcdef01234567");
+    const { draft } = await generateDraftForTopic(String(client._id), String(topic._id), "0123456789abcdef01234567");
 
-    for (const draft of drafts) {
-      const urls = draft.sourceReferences.map((item: { url: string }) => item.url).sort();
-      expect(urls).toEqual([own.url]);
-      expect(draft.status).toBe("pending_approval");
-    }
+    const urls = draft.sourceReferences.map((item: { url: string }) => item.url).sort();
+    expect(urls).toEqual([own.url]);
+    expect(draft.status).toBe("pending_approval");
     expect(prompts.join("\n")).not.toContain("other-story");
   });
 });
@@ -156,16 +155,17 @@ describe("settings", () => {
 
   it("repairs saved feeds without switching a disabled one back on", async () => {
     await ResearchSourceRegistry.create({
-      key: "enisa-rss", name: "ENISA", publisher: "ENISA", type: "rss",
+      key: "ico-news", name: "ICO", publisher: "ICO", type: "rss",
       url: "https://old.example/feed", reliability: "official", enabled: true,
     });
+    await ResearchSourceRegistry.updateOne({ key: "enisa-rss" }, { $set: { enabled: false } });
     await ResearchSourceRegistry.updateOne(
       { key: "ncsc-rss" },
       { $set: { url: "https://old.example/ncsc", enabled: false } },
     );
     await ensureDefaults();
     const byKey = Object.fromEntries((await ResearchSourceRegistry.find().lean()).map((item) => [item.key, item]));
-    expect(byKey["enisa-rss"].enabled).toBe(false);
+    expect(byKey["ico-news"].enabled).toBe(false);
     expect(byKey["ncsc-rss"].enabled).toBe(false);
     expect(byKey["ncsc-rss"].url).toContain("ncsc.gov.uk");
   });

@@ -14,6 +14,11 @@ export type DraftStatus =
   | "manually_published"
   | "published";
 
+export type GenerationStatus = "generating" | "completed" | "failed";
+export type ApprovalStatus = "pending" | "approved" | "rejected";
+export type ApprovalSource = "telegram" | "dashboard";
+export type PublishingStatus = "scheduled" | "published" | "failed" | "cancelled";
+
 export type ApprovalDecision =
   | "approve"
   | "edit"
@@ -36,7 +41,6 @@ export type AgentName =
   | "risk-analysis"
   | "editorial-standards"
   | "professional-desk"
-  | "natural-voice"
   | "copy-editor"
   | "fact-checker"
   | "safety-compliance"
@@ -73,6 +77,8 @@ export interface QualityScores {
   originality: number;
   clarity: number;
   sourceQuality: number;
+  /** Analytical and technical substance. Older drafts do not have it. */
+  depth?: number;
   total: number;
   /** Separate writing assessment out of 10. Older drafts do not have it. */
   writingScore?: number;

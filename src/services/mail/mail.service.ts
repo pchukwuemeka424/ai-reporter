@@ -1,3 +1,4 @@
+import { platformsLabel } from "@/lib/content/post-state";
 import nodemailer from "nodemailer";
 import { Resend } from "resend";
 import { composePostText } from "@/lib/content/post-text";
@@ -5,7 +6,9 @@ import { UserError } from "@/lib/errors";
 import { getSettings, resolveMailSecret } from "@/services/settings/settings.service";
 
 export interface ApprovedCopyDraft {
-  platform: string;
+  platform?: string | null;
+  platforms?: string[] | null;
+  scheduledDate?: string | null;
   title?: string;
   fullContent: string;
 }
@@ -25,9 +28,10 @@ export async function sendApprovedCopyEmail(draft: ApprovedCopyDraft): Promise<v
   if (!fromEmail) throw new UserError("Add a from email before sending approved copies.");
 
   const subject = draft.title?.trim()
-    ? `Approved ${draft.platform} copy: ${draft.title.trim()}`
-    : `Approved ${draft.platform} post copy`;
-  const text = [`Platform: ${draft.platform}`, draft.title?.trim() ? `Title: ${draft.title.trim()}` : null, "", composePostText(draft)]
+    ? `Approved ${platformsLabel(draft)} copy: ${draft.title.trim()}`
+    : `Approved ${platformsLabel(draft)} post copy`;
+  const text = [`Platform: ${platformsLabel(draft)}`,
+    draft.scheduledDate ? `Date: ${draft.scheduledDate}` : null, draft.title?.trim() ? `Title: ${draft.title.trim()}` : null, "", composePostText(draft)]
     .filter((line) => line !== null)
     .join("\n");
   const from = fromAddress(fromEmail, mail.fromName?.trim() ?? "");

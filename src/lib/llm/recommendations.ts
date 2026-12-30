@@ -25,14 +25,13 @@ export const OPENROUTER_RECOMMENDATIONS: Record<AgentName, ModelRecommendation> 
   "topic-strategist": recommend("openai/gpt-6.1-terra", "Develops distinct angles for a specific audience."),
   "desk-research": recommend("anthropic/claude-haiku-5.5", "Extracts evidence quickly at a low cost."),
   "research-verification": recommend("openai/gpt-6.2-sol", "Checks facts carefully against the original sources."),
-  "risk-analysis": recommend("openai/gpt-6.1-terra", "Explains risks and practical actions in plain language."),
-  "editorial-standards": recommend("anthropic/claude-sonnet-5.6", "Plans a natural opening, example, and closing question."),
-  "professional-desk": recommend("anthropic/claude-sonnet-5.6", "Writes polished, natural LinkedIn posts for professionals."),
-  "natural-voice": recommend("anthropic/claude-sonnet-5.6", "Writes warm, conversational Facebook posts."),
+  "risk-analysis": recommend("openai/gpt-6.1-terra", "Analyses mechanisms, trade-offs and implementation challenges."),
+  "editorial-standards": recommend("anthropic/claude-sonnet-5.6", "Chooses one central idea and a fresh structure."),
+  "professional-desk": recommend("anthropic/claude-sonnet-5.6", "Writes one substantive consultant-style post for LinkedIn and Facebook."),
   "copy-editor": recommend("anthropic/claude-sonnet-5.6", "Corrects grammar and rewrites awkward sentences before review."),
   "fact-checker": recommend("openai/gpt-6.2-sol", "Reviews claims independently of the model that wrote them."),
   "safety-compliance": recommend("anthropic/claude-haiku-5.5", "Classifies safety issues quickly at a low cost."),
-  "editorial-quality": recommend("openai/gpt-6.2-sol", "Gives an independent review of grammar, clarity, and tone."),
+  "editorial-quality": recommend("openai/gpt-6.2-sol", "Independently reviews depth, originality and writing quality."),
 };
 
 export const OPENROUTER_FALLBACK_RECOMMENDATION = recommend(

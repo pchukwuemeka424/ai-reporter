@@ -39,8 +39,8 @@ interface LivePayload {
 }
 
 const RUN_LABELS: Record<string, string> = {
-  "daily-content": "Daily posts",
-  "manual-rerun": "Manual posts",
+  "daily-content": "Daily post",
+  "manual-rerun": "Manual post",
   "manual-topic": "Chosen topic",
   "content-revision": "Revision",
   newsletter: "Newsletter",

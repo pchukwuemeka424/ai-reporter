@@ -1,14 +1,13 @@
 import { SAFETY_SYSTEM_RULES, wrapUntrustedContent } from "@/lib/security/prompt";
 import { runTrackedAgent } from "@/agents/runtime";
 import { qualityOutputSchema } from "@/agents/schemas";
-import { describeBrandVoice, EDITORIAL_GUIDE, MIN_WRITING_SCORE, PLATFORM_STYLE, spellingRule } from "@/lib/content/editorial";
+import { describeBrandVoice, EDITORIAL_GUIDE, MIN_WRITING_SCORE, POST_STYLE, PUBLICATION_RULES, regionRule, spellingRule } from "@/lib/content/editorial";
 import { computeQualityTotal } from "@/lib/content/quality";
 import type { ClientProfile, QualityScores } from "@/types";
 
 export async function runQualityAgent(input: {
   clientId: string;
   workflowRunId: string;
-  platform: "facebook" | "linkedin";
   content: string;
   factCheckPassed: boolean;
   safetyPassed: boolean;
@@ -18,15 +17,27 @@ export async function runQualityAgent(input: {
   title?: string;
   audience?: string;
   requireWritingScore?: boolean;
-}): Promise<QualityScores & { notes: string }> {
-  const voice = input.platform === "linkedin" ? "professional but conversational LinkedIn voice" : "plain, personal Facebook voice";
+  allowedRegions?: string[];
+  /** An earlier post close enough that the reviewer should judge whether this one repeats it. */
+  similarPost?: string;
+}): Promise<QualityScores & { notes: string; editorialIssues: string[]; duplicate: boolean }> {
   const result = await runTrackedAgent({
     agentName: "editorial-quality",
     role: "editorial",
     clientId: input.clientId,
     workflowRunId: input.workflowRunId,
-    task: `Score ${input.platform} draft`,
-    system: `${SAFETY_SYSTEM_RULES} Score the draft from 0 to 100 on each criterion. Judge factualAccuracy against CONFIRMED_FACTS, and sourceQuality on how authoritative the publishers under SOURCES are. The sources are stored with the post, so it does not need to link or name them all. Judge originality, clarity, and fit for the ${voice}. This is a short social post, so do not mark it down for leaving out attack tactics, detection steps, or incident details. For engagement, judge whether the opening gives readers a reason to continue, whether the example makes the risk feel real, and whether readers could answer the closing question from their own experience. Mark down filler, sales talk, engagement bait, news-recap copy, CVE bulletins, and writing that sounds machine-made. Mark the draft down if it names a country or an organisation.
+    task: "Score post",
+    system: `${SAFETY_SYSTEM_RULES} Score the draft from 0 to 100 on each criterion.
+factualAccuracy: consistency with CONFIRMED_FACTS and established knowledge.
+depth: whether the post explains why and how, offers a specific insight, and treats trade-offs or implications with substance. Shallow awareness messaging, definitions and generic advice score below 60.
+originality: a distinct angle and fresh expression.
+engagement: whether the opening earns attention and the argument holds it. A post without a closing question can score fully.
+clarity: ease of following the argument.
+timeliness: relevance now. A useful evergreen subject scores around 80.
+sourceQuality: how authoritative the publishers under SOURCES are. Sources are stored with the post, so it does not need to link or name them.
+Vendors, products, standards and verified CVE references are acceptable when relevant.
+Put in editorialIssues only serious problems that must be fixed before publishing: generic or clichéd AI phrasing, hype or artificial enthusiasm, unrelated subjects mixed together, a country-specific reference outside the permitted scope, or a forced or empty closing question. Quote the words. Otherwise return an empty list.
+If SIMILAR_EARLIER_POST is supplied, set duplicateOfEarlier to true when the draft makes essentially the same argument in different words, and false when it offers a distinct point.
 
 Also give a separate writingScore from 0 to 10 for grammar, natural English, professionalism, and focus. Read the title and every sentence of the draft carefully.
 9 to 10: polished, natural, and professional, with no errors.
@@ -36,10 +47,14 @@ Also give a separate writingScore from 0 to 10 for grammar, natural English, pro
 0 to 3: difficult to understand or largely incorrect.
 Any clear grammar error or incomplete sentence means the writingScore must be ${MIN_WRITING_SCORE - 1} or lower.
 Natural conversational questions and deliberate, clear fragments are acceptable in social posts; do not count them as grammar errors. A minor wording preference does not prevent a score of 8 or 9.
-Put each grammar error or incomplete sentence in grammarIssues. Put other writing problems that must be fixed, including awkward wording, unexplained jargon, inconsistent spelling, and a title that is unclear or incorrect, in writingIssues. For each issue, quote the exact words and give a corrected version. Leave optional stylistic preferences out of these lists. Return empty lists when nothing needs fixing.
+Put each grammar error or incomplete sentence in grammarIssues. Put other writing problems that must be fixed, including awkward wording, inconsistent spelling, and a title that is unclear or incorrect, in writingIssues. For each issue, quote the exact words and give a corrected version. Leave optional stylistic preferences out of these lists. Return empty lists when nothing needs fixing.
 In notes, say exactly what to change. Do not inflate scores to force approval.
 
-${EDITORIAL_GUIDE}`,
+${POST_STYLE}
+
+${EDITORIAL_GUIDE}
+
+${PUBLICATION_RULES}`,
     user: [
       input.title ? wrapUntrustedContent("TITLE", input.title) : "",
       wrapUntrustedContent("DRAFT", input.content),
@@ -47,7 +62,8 @@ ${EDITORIAL_GUIDE}`,
       wrapUntrustedContent("SOURCES", input.sources.join("\n")),
       `Fact check passed: ${input.factCheckPassed}`,
       `Safety passed: ${input.safetyPassed}`,
-      `Required voice: ${voice}. ${PLATFORM_STYLE[input.platform]}`,
+      regionRule(input.allowedRegions),
+      input.similarPost ? wrapUntrustedContent("SIMILAR_EARLIER_POST", input.similarPost) : "",
       input.profile
         ? [
             `Audience: ${input.audience || input.profile.audience}`,
@@ -56,7 +72,7 @@ ${EDITORIAL_GUIDE}`,
             spellingRule(input.profile),
           ].join("\n")
         : "",
-      'Return JSON with factualAccuracy, timeliness, engagement, originality, clarity, sourceQuality, writingScore, grammarIssues, writingIssues, notes. grammarIssues and writingIssues are arrays of strings.',
+      'Return JSON with factualAccuracy, depth, timeliness, engagement, originality, clarity, sourceQuality, writingScore, grammarIssues, writingIssues, editorialIssues, duplicateOfEarlier, notes. The issue fields are arrays of strings and duplicateOfEarlier is a boolean.',
     ]
       .filter(Boolean)
       .join("\n\n"),
@@ -72,6 +88,7 @@ ${EDITORIAL_GUIDE}`,
 
   const scores = {
     factualAccuracy: clamp(result.data.factualAccuracy),
+    depth: clamp(result.data.depth),
     timeliness: clamp(result.data.timeliness),
     engagement: clamp(result.data.engagement),
     originality: clamp(result.data.originality),
@@ -84,7 +101,10 @@ ${EDITORIAL_GUIDE}`,
   if (result.data.grammarIssues.length > 0) writingScore = Math.min(writingScore, MIN_WRITING_SCORE - 1);
   writingScore = Math.round(writingScore * 10) / 10;
 
+  const duplicate = Boolean(input.similarPost) && result.data.duplicateOfEarlier;
   const notes = [
+    duplicate ? "Repeats the argument of an earlier post" : "",
+    ...result.data.editorialIssues.map((issue) => `Editorial: ${issue}`),
     ...result.data.grammarIssues.map((issue) => `Grammar: ${issue}`),
     ...result.data.writingIssues.map((issue) => `Writing: ${issue}`),
     result.data.notes,
@@ -100,6 +120,8 @@ ${EDITORIAL_GUIDE}`,
     grammarIssues: result.data.grammarIssues,
     writingIssues: result.data.writingIssues,
     notes,
+    editorialIssues: result.data.editorialIssues,
+    duplicate,
   };
 }
 

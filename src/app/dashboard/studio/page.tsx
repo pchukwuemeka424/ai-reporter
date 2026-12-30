@@ -3,7 +3,7 @@
 import { fallbackPolling } from "@/components/dashboard/live-context";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
 import {
   Bold,
@@ -21,12 +21,12 @@ import {
   RefreshCw,
   Sparkles,
   Target,
+  Trash2,
   Undo2,
   X,
 } from "lucide-react";
 import { apiGet, apiSend } from "@/lib/api/client";
 import { Button } from "@/components/ui/button";
-import { NativeSelect } from "@/components/ui/native-select";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -40,9 +40,14 @@ import { cn } from "@/lib/utils";
 import Link from "next/link";
 import { WritingBadge, WritingScore } from "@/components/dashboard/writing-score";
 import { ImprovePost, ImprovementTracker } from "@/components/dashboard/improve-post";
+import { GeneratePostDialog } from "@/components/dashboard/generate-post";
+import { CharCount, DeletePostDialog } from "@/components/dashboard/post-panel";
+import { formatPostDate, isRevising, platformLabel, PostError, PostMeta, StatusBadge, useRefreshPosts, type PostStateFields } from "@/components/dashboard/post-status";
+import { MAX_POST_LENGTH, postPlatforms } from "@/lib/content/post-state";
 
 interface QualityScores {
   factualAccuracy?: number;
+  depth?: number;
   timeliness?: number;
   engagement?: number;
   originality?: number;
@@ -60,9 +65,9 @@ interface TopicRef {
   keywords?: string[];
 }
 
-interface Draft {
+interface Draft extends PostStateFields {
   _id: string;
-  platform: "facebook" | "linkedin";
+  title?: string;
   fullContent: string;
   hashtags: string[];
   status: string;
@@ -87,18 +92,18 @@ const DRAFT_STATUSES = [
   "regenerating",
   ...FAILED,
 ];
-const LIMITS = { facebook: 63206, linkedin: 3000 };
 const QUALITY_ROWS = [
-  { key: "factualAccuracy", label: "Factual accuracy", weight: 25 },
-  { key: "timeliness", label: "Relevance & timeliness", weight: 20 },
-  { key: "engagement", label: "Engagement potential", weight: 20 },
-  { key: "originality", label: "Originality", weight: 15 },
+  { key: "depth", label: "Depth", weight: 25 },
+  { key: "factualAccuracy", label: "Factual accuracy", weight: 20 },
+  { key: "originality", label: "Originality", weight: 20 },
+  { key: "engagement", label: "Engagement", weight: 10 },
   { key: "clarity", label: "Clarity", weight: 10 },
   { key: "sourceQuality", label: "Source quality", weight: 10 },
+  { key: "timeliness", label: "Timeliness", weight: 5 },
 ] as const;
 
 function statusLabel(status: string) {
-  if (status === "pending_approval") return "Draft";
+  if (status === "pending_approval") return "Pending";
   if (status === "manually_published") return "Published";
   return status.replaceAll("_", " ");
 }
@@ -112,20 +117,6 @@ function tabFor(status: string): StudioTab {
 
 function wordCount(text: string) {
   return text.trim() ? text.trim().split(/\s+/).length : 0;
-}
-
-function PlatformMark({ platform, className }: { platform: "facebook" | "linkedin"; className?: string }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex size-8 items-center justify-center rounded-lg text-xs font-bold text-white",
-        platform === "linkedin" ? "bg-[#0a66c2]" : "bg-[#1877f2]",
-        className,
-      )}
-    >
-      {platform === "linkedin" ? "in" : "f"}
-    </span>
-  );
 }
 
 function QualityRing({ score }: { score: number | null }) {
@@ -159,13 +150,13 @@ function QualityRing({ score }: { score: number | null }) {
 
 export default function StudioPage() {
   const { clientId } = useClient();
-  const queryClient = useQueryClient();
+  const refreshStudio = useRefreshPosts(clientId);
   const query = useQuery({
     queryKey: ["drafts", clientId],
     enabled: Boolean(clientId),
     queryFn: () => apiGet<{ items: Draft[] }>(withClientId("/api/content?limit=100", clientId)),
     refetchInterval: (current) =>
-      fallbackPolling(current.state.data?.items.some(
+      fallbackPolling(current.state.data?.items.some((draft) => isRevising(draft.status)) ? 4000 : current.state.data?.items.some(
         (draft) => draft.scoring?.outdated || typeof draft.qualityScores?.writingScore !== "number",
       )
         ? 15000
@@ -179,6 +170,7 @@ export default function StudioPage() {
         items: Array<{
           _id: string;
           draftId: string;
+          platform: string;
           status: string;
           scheduledFor: string;
           error?: string;
@@ -188,12 +180,16 @@ export default function StudioPage() {
   });
   const pillars = useQuery({
     queryKey: ["pillars"],
-    queryFn: () => apiGet<Array<{ key: string; name: string }>>("/api/pillars"),
+    queryFn: () => apiGet<Array<{ key: string; name: string; enabled?: boolean }>>("/api/pillars"),
   });
 
-  const [tab, setTab] = useState<StudioTab>("drafts");
-  const [platformFilter, setPlatformFilter] = useState<"all" | "facebook" | "linkedin">("all");
-  const [selectedId, setSelectedId] = useState("");
+  const [linkedId] = useState(() => (typeof window === "undefined" ? "" : new URLSearchParams(window.location.search).get("post") ?? ""));
+  const [tab, setTab] = useState<StudioTab>(linkedId ? "all" : "drafts");
+  const [selectedId, setSelectedId] = useState(linkedId);
+  const [generateOpen, setGenerateOpen] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [deleting, setDeleting] = useState<Draft | null>(null);
+  const [saveError, setSaveError] = useState("");
   const [improvingId, setImprovingId] = useState("");
   const drafts = useMemo(() => query.data?.items ?? [], [query.data?.items]);
   const counts = useMemo(
@@ -205,29 +201,18 @@ export default function StudioPage() {
     }),
     [drafts],
   );
-  const visible = useMemo(
-    () =>
-      drafts.filter((draft) => {
-        if (platformFilter !== "all" && draft.platform !== platformFilter) return false;
-        if (tab === "all") return true;
-        return tabFor(draft.status) === tab;
-      }),
-    [drafts, platformFilter, tab],
-  );
+  const visible = useMemo(() => drafts.filter((draft) => tab === "all" || tabFor(draft.status) === tab), [drafts, tab]);
   const selected = useMemo(
     () => visible.find((draft) => draft._id === selectedId) ?? visible[0],
     [selectedId, visible],
   );
-  const counterpart = drafts.find(
-    (draft) =>
-      draft.topicId?._id !== undefined &&
-      draft.topicId._id === selected?.topicId?._id &&
-      draft.platform !== selected?.platform,
-  );
   const action = useAction();
   const failed = selected ? FAILED.includes(selected.status) : false;
   const pendingApproval = selected?.status === "pending_approval";
-  const publication = (publications.data?.items ?? []).find((item) => String(item.draftId) === selected?._id);
+  const ownPublications = (publications.data?.items ?? []).filter((item) => String(item.draftId) === selected?._id && item.status !== "cancelled");
+  const unmarked = selected && ["approved", "published", "manually_published"].includes(selected.status)
+    ? postPlatforms(selected).filter((platform) => !ownPublications.some((item) => item.platform === platform && ["published", "publishing", "needs_attention"].includes(item.status)))
+    : [];
   const detail = useQuery({
     queryKey: ["draft", clientId, selected?._id],
     enabled: Boolean(clientId && selected?._id),
@@ -257,18 +242,24 @@ export default function StudioPage() {
 
   useEffect(() => {
     if (!selected || !clientId || !EDITABLE.includes(selected.status)) return;
-    if (text === selected.fullContent) return;
+    if (text === selected.fullContent || text.trimEnd().length > MAX_POST_LENGTH) return;
     const timer = window.setTimeout(() => {
       setSaveState("saving");
+      setSaveError("");
       void apiSend(withClientId(`/api/content/${selected._id}`, clientId), "PATCH", { fullContent: text })
         .then(async () => {
-          setEditor(null);
+          setEditor((current) => (current?.text === text ? null : current));
           setSaveState("saved");
-          await query.refetch();
-          await publications.refetch();
-          await detail.refetch();
+          if (selected.status === "approved") {
+            setSelectedId(selected._id);
+            if (tab === "approved") setTab("drafts");
+          }
+          await refreshStudio();
         })
-        .catch(() => setSaveState("idle"));
+        .catch((error: unknown) => {
+          setSaveState("idle");
+          setSaveError(error instanceof Error ? error.message : "Your edit could not be saved.");
+        });
     }, 900);
     return () => window.clearTimeout(timer);
     // Refetch helpers are recreated each render; the draft id and text are the save triggers.
@@ -279,10 +270,10 @@ export default function StudioPage() {
     history.current = [];
     future.current = [];
     setSaveState("idle");
+    setSaveError("");
     setSelectedId(id);
     const draft = drafts.find((item) => item._id === id);
     if (!draft) return;
-    if (platformFilter !== "all" && draft.platform !== platformFilter) setPlatformFilter("all");
     const nextTab = tabFor(draft.status);
     if (tab !== "all" && nextTab !== tab) setTab(nextTab === "all" ? "all" : nextTab);
   }
@@ -330,13 +321,6 @@ export default function StudioPage() {
     setEditor({ id: selected._id, text: next });
   }
 
-  async function refreshStudio() {
-    await query.refetch();
-    await publications.refetch();
-    await detail.refetch();
-    await queryClient.invalidateQueries({ queryKey: ["approvals-count", clientId] });
-  }
-
   function decide(name: string, body: Record<string, unknown>, done: string) {
     if (!selected) return;
     void action.run(name, async () => {
@@ -364,7 +348,7 @@ export default function StudioPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#10284a] dark:text-white">Content Studio</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Turn a topic into posts, then review, edit, and approve them.
+            Write and edit one post per day, shared by LinkedIn and Facebook.
           </p>
         </div>
         <Button variant="outline" asChild>
@@ -385,7 +369,7 @@ export default function StudioPage() {
         />
       ) : null}
       <ErrorNote error={query.error ?? publications.error ?? action.error} />
-      <SuccessNote message={action.message} />
+      <SuccessNote message={action.message || notice} />
 
       <TopicPicker
         clientId={clientId}
@@ -393,7 +377,6 @@ export default function StudioPage() {
         onDrafted={(draftIds) => {
           void refreshStudio();
           setTab("drafts");
-          setPlatformFilter("all");
           if (draftIds[0]) setSelectedId(draftIds[0]);
         }}
       />
@@ -427,16 +410,13 @@ export default function StudioPage() {
         <Button
           className="h-9 rounded-full bg-[#10284a] px-4 text-white hover:bg-[#0c1f3a]"
           disabled={!clientId || action.pending !== null}
-          onClick={() =>
-            void action.run("generate", async () => {
-              await apiSend(withClientId("/api/jobs", clientId), "POST");
-              await query.refetch();
-              return "Generation queued. New drafts appear here when the workflow finishes.";
-            })
-          }
+          onClick={() => {
+            setNotice("");
+            setGenerateOpen(true);
+          }}
         >
           <Sparkles className="size-4" />
-          {action.pending === "generate" ? "Queuing…" : "Generate New Content"}
+          Generate post
         </Button>
       </div>
 
@@ -444,9 +424,9 @@ export default function StudioPage() {
         <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-[#e7eef6] bg-white px-4 py-3 shadow-xs dark:border-border dark:bg-card">
           <div className="flex items-center gap-2 text-sm font-semibold text-[#10284a] dark:text-white">
             <Target className="size-4 text-[#2563eb]" />
-            Today&apos;s Topic
+            Topic
           </div>
-          <div className="min-w-0 flex-1 text-sm font-medium">{selected.topicId.title}</div>
+          <div className="min-w-0 flex-1 text-sm font-medium">{selected.title || selected.topicId.title}</div>
           <div className="flex flex-wrap gap-1.5">
             {topicTags.map((tag) => (
               <span key={tag} className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[11px] font-medium text-[#1d4ed8]">
@@ -462,19 +442,9 @@ export default function StudioPage() {
         <section className="rounded-2xl border border-[#e7eef6] bg-white p-3 shadow-xs dark:border-border dark:bg-card">
           <div className="mb-3 flex items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-2 text-sm font-semibold">
-              Drafts
+              Posts
               <span className="rounded-full bg-[#eef4ff] px-2 py-0.5 text-[11px] text-[#1d4ed8]">{visible.length}</span>
             </div>
-            <NativeSelect
-              size="sm"
-              aria-label="Platform filter"
-              value={platformFilter}
-              onChange={(event) => setPlatformFilter(event.target.value as typeof platformFilter)}
-            >
-              <option value="all">All Platforms</option>
-              <option value="linkedin">LinkedIn</option>
-              <option value="facebook">Facebook</option>
-            </NativeSelect>
           </div>
           <div className="space-y-2">
             {visible.map((draft) => (
@@ -487,16 +457,14 @@ export default function StudioPage() {
               >
                 <div className="flex items-start gap-2">
                   <button type="button" className="flex min-w-0 flex-1 items-start gap-2 text-left" onClick={() => selectDraft(draft._id)}>
-                    <PlatformMark platform={draft.platform} />
                     <div className="min-w-0">
-                      <div className="line-clamp-2 text-sm font-medium">{draft.topicId?.title ?? "Untitled draft"}</div>
+                      <div className="text-[11px] font-medium text-muted-foreground">{formatPostDate(draft.scheduledDate)}</div>
+                      <div className="line-clamp-2 text-sm font-medium">{draft.title || draft.topicId?.title || "Untitled post"}</div>
                       <div className="mt-1 text-[11px] text-muted-foreground">
-                        {(pillars.data ?? []).find((pillar) => pillar.key === draft.topicId?.pillarKey)?.name ?? draft.platform}
+                        {(pillars.data ?? []).find((pillar) => pillar.key === draft.topicId?.pillarKey)?.name ?? ""}
                       </div>
                       <span className="mt-2 flex flex-wrap items-center gap-2">
-                        <span className="inline-flex rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-medium capitalize text-slate-600">
-                          {statusLabel(draft.status)}
-                        </span>
+                        <StatusBadge post={draft} compact />
                         <WritingBadge score={draft.qualityScores?.writingScore} outdated={draft.scoring?.outdated} />
                       </span>
                     </div>
@@ -511,6 +479,7 @@ export default function StudioPage() {
                       <DropdownMenuItem onClick={() => selectDraft(draft._id)}>Open</DropdownMenuItem>
                       <DropdownMenuItem onClick={() => copy(draft.fullContent)}>Copy full post</DropdownMenuItem>
                       <DropdownMenuItem onClick={() => copy((draft.hashtags ?? []).join(" "))}>Copy hashtags</DropdownMenuItem>
+                      <DropdownMenuItem onClick={() => setDeleting(draft)}>Delete</DropdownMenuItem>
                     </DropdownMenuContent>
                   </DropdownMenu>
                 </div>
@@ -525,21 +494,8 @@ export default function StudioPage() {
         <section className="rounded-2xl border border-[#e7eef6] bg-white shadow-xs dark:border-border dark:bg-card">
           {selected ? (
             <>
-              <div className="flex flex-wrap gap-2 border-b border-[#e7eef6] px-4 pt-3">
-                {[selected, counterpart].filter(Boolean).map((draft) => (
-                  <button
-                    key={draft!._id}
-                    type="button"
-                    onClick={() => selectDraft(draft!._id)}
-                    className={cn(
-                      "inline-flex items-center gap-2 border-b-2 px-2 pb-2 text-sm font-medium",
-                      selected._id === draft!._id ? "border-[#2563eb] text-[#10284a]" : "border-transparent text-muted-foreground",
-                    )}
-                  >
-                    <PlatformMark platform={draft!.platform} className="size-5 rounded-md text-[10px]" />
-                    {draft!.platform === "linkedin" ? "LinkedIn post" : "Facebook post"}
-                  </button>
-                ))}
+              <div className="border-b border-[#e7eef6] px-4 py-3">
+                <PostMeta post={selected} />
               </div>
               {editable ? (
                 <div className="flex flex-wrap items-center gap-1 border-b border-[#e7eef6] px-3 py-2 text-slate-500">
@@ -584,9 +540,14 @@ export default function StudioPage() {
                 </div>
               ) : null}
               <div className="px-4 py-4">
-                {publication ? (
-                  <p className="mb-3 text-sm text-muted-foreground">
-                    Publication: {publication.status.replaceAll("_", " ")}
+                <div className="mb-3 space-y-2 empty:hidden">
+                  <ErrorNote error={saveError} />
+                  <PostError error={selected.error} />
+                  {isRevising(selected.status) ? <LoadingNote label="Writing a new version. The current text stays until the new one passes review." /> : null}
+                </div>
+                {ownPublications.map((publication) => (
+                  <p key={publication._id} className="mb-3 text-sm text-muted-foreground">
+                    {platformLabel(publication.platform)}: {publication.status.replaceAll("_", " ")}
                     {publication.scheduledFor ? ` · ${new Date(publication.scheduledFor).toLocaleString()}` : ""}
                     {publication.error ? ` · ${publication.error}` : ""}
                     {publication.externalUrl ? (
@@ -599,7 +560,7 @@ export default function StudioPage() {
                       </>
                     ) : null}
                   </p>
-                ) : null}
+                ))}
                 {failed ? (
                   <p className="mb-3 rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm">
                     This draft did not pass its checks, so it cannot be approved yet. {selected.editorialNotes}
@@ -608,6 +569,7 @@ export default function StudioPage() {
                 {editable ? (
                   <textarea
                     ref={textareaRef}
+                    aria-label="Post text"
                     value={text}
                     readOnly={improvingId === selected._id}
                     onChange={(event) => updateText(event.target.value)}
@@ -618,7 +580,7 @@ export default function StudioPage() {
                 )}
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
                   <span>
-                    {words} words · {text.length} / {LIMITS[selected.platform]} · Est. read: {readMins} min
+                    {words} words · <CharCount text={text} /> · Est. read: {readMins} min
                   </span>
                   <span className="inline-flex items-center gap-1 text-emerald-600">
                     <Check className="size-3.5" />
@@ -630,9 +592,14 @@ export default function StudioPage() {
                     <div className="text-sm font-medium">Version history</div>
                     <ul className="mt-2 space-y-2 text-sm">
                       {detail.data?.versions.map((version) => (
-                        <li key={version._id} className="rounded-lg bg-slate-50 p-2">
-                          Revision {version.revisionNumber} · {statusLabel(version.status)} ·{" "}
-                          <WritingBadge score={version.qualityScores?.writingScore} outdated={version.scoring?.outdated} />
+                        <li key={version._id} className="rounded-lg bg-slate-50 p-2 dark:bg-muted">
+                          <details>
+                            <summary className="cursor-pointer">
+                              Version {version.revisionNumber}{version._id === selected._id ? " (current)" : ""} · {statusLabel(version.status)} ·{" "}
+                              <WritingBadge score={version.qualityScores?.writingScore} outdated={version.scoring?.outdated} />
+                            </summary>
+                            <p className="mt-2 whitespace-pre-wrap text-sm leading-6">{version.fullContent}</p>
+                          </details>
                         </li>
                       ))}
                     </ul>
@@ -642,7 +609,7 @@ export default function StudioPage() {
             </>
           ) : (
             <div className="flex min-h-[340px] items-center justify-center p-8 text-sm text-muted-foreground">
-              Choose a topic above to write your first posts.
+              Choose a topic above or generate a post.
             </div>
           )}
         </section>
@@ -688,7 +655,7 @@ export default function StudioPage() {
             <div className="mb-3 text-sm font-semibold">Research Sources ({selected?.sourceReferences?.length ?? 0})</div>
             <ul className="space-y-3">
               {(selected?.sourceReferences ?? []).map((source) => (
-                <li key={source.url} className="flex items-start gap-2">
+                <li key={`${source.url}-${source.title}`} className="flex items-start gap-2">
                   <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#eef4ff] text-[10px] font-semibold text-[#1d4ed8]">
                     {(source.publisher || "S").slice(0, 4).toUpperCase()}
                   </span>
@@ -731,7 +698,7 @@ export default function StudioPage() {
               </Button>
               <Button
                 variant="outline"
-                disabled={(!pendingApproval && !failed) || action.pending !== null}
+                disabled={(!pendingApproval && !failed && selected?.status !== "rejected") || action.pending !== null}
                 onClick={() => decide("regenerate", { decision: "regenerate" }, "Revision queued.")}
               >
                 <RefreshCw className="size-4" />
@@ -778,23 +745,24 @@ export default function StudioPage() {
                     Copy sign-off link
                   </Button>
                 ) : null}
-                {selected.status === "approved" && publication?.status !== "publishing" ? (
+                {unmarked.map((platform) => (
                   <Button
+                    key={platform}
                     size="sm"
                     disabled={action.pending !== null}
                     onClick={() =>
                       decide(
                         "publish",
-                        { decision: "publish", platform: selected.platform, publishedAt: new Date().toISOString() },
-                        "Marked as published.",
+                        { decision: "publish", platform, publishedAt: new Date().toISOString() },
+                        `Marked as published on ${platformLabel(platform)}.`,
                       )
                     }
                   >
-                    Mark published
+                    Mark published on {platformLabel(platform)}
                   </Button>
-                ) : null}
-                {publication && (publication.status === "needs_attention" || publication.status === "failed") ? (
-                  <>
+                ))}
+                {ownPublications.filter((publication) => publication.status === "needs_attention" || publication.status === "failed").map((publication) => (
+                  <div key={publication._id} className="flex flex-wrap gap-2">
                     <Button
                       size="sm"
                       variant="outline"
@@ -810,7 +778,7 @@ export default function StudioPage() {
                         })
                       }
                     >
-                      It was posted
+                      {platformLabel(publication.platform)}: it was posted
                     </Button>
                     <Button
                       size="sm"
@@ -827,15 +795,47 @@ export default function StudioPage() {
                         })
                       }
                     >
-                      It was not posted
+                      {platformLabel(publication.platform)}: it was not posted
                     </Button>
-                  </>
-                ) : null}
+                  </div>
+                ))}
+                <Button size="sm" variant="destructive" disabled={action.pending !== null} onClick={() => setDeleting(selected)}>
+                  <Trash2 />
+                  Delete
+                </Button>
               </div>
             ) : null}
           </section>
         </aside>
       </div>
+
+      <GeneratePostDialog
+        clientId={clientId}
+        open={generateOpen}
+        onOpenChange={setGenerateOpen}
+        pillars={(pillars.data ?? []).filter((pillar) => pillar.enabled !== false)}
+        onQueued={setNotice}
+      />
+      <DeletePostDialog
+        open={deleting !== null}
+        onOpenChange={(open) => !open && setDeleting(null)}
+        date={deleting?.scheduledDate}
+        pending={action.pending === "delete"}
+        onConfirm={() => {
+          if (!deleting) return;
+          void action.run("delete", async () => {
+            try {
+              await apiSend(withClientId(`/api/content/${deleting._id}`, clientId), "DELETE");
+            } finally {
+              setDeleting(null);
+            }
+            setEditor(null);
+            setSaveError("");
+            await refreshStudio();
+            return "Post deleted.";
+          });
+        }}
+      />
     </div>
   );
 }

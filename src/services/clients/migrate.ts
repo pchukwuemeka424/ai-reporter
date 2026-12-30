@@ -46,11 +46,11 @@ export async function migrateToClients(): Promise<{ clientId: string; created: b
       audience: settings?.audience,
       technicalDepth: ["accessible", "balanced", "technical"].includes(settings?.technicalDepth ?? "")
         ? settings?.technicalDepth
-        : "accessible",
+        : "balanced",
       postLength: ["short", "medium", "long"].includes(settings?.postLength ?? "") ? settings?.postLength : "medium",
       regionalRelevance: settings?.regionalRelevance,
       hashtags: settings?.hashtagPreferences,
-      dailyTopicCount: settings?.dailyTopicCount,
+      dailyTopicCount: 1,
       topicRepeatDays: settings?.topicRepeatDays,
       qualityMinimumScore: settings?.qualityMinimumScore,
       generationHour: settings?.dailyHour ?? 6,

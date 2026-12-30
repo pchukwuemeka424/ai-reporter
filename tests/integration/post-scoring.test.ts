@@ -6,8 +6,8 @@ import { Topic } from "@/models/Topic";
 import { editDraftText } from "@/services/content/content.service";
 import { listPostScores, processScoring, requestScoring, scoreDraft } from "@/services/content/scoring.service";
 import { startTestDatabase, stopTestDatabase } from "../helpers/database";
-import { createTestClient } from "../helpers/client";
-import { GOOD_POST, installFakeLlm, removeFakeLlm } from "../helpers/fake-llm";
+import { createTestClient, nextFixtureDate } from "../helpers/client";
+import { DISTINCT_POSTS, GOOD_POST, installFakeLlm, removeFakeLlm } from "../helpers/fake-llm";
 
 beforeAll(startTestDatabase);
 afterAll(stopTestDatabase);
@@ -30,6 +30,7 @@ async function createPost(clientId: string, overrides: Record<string, unknown> =
     clientId,
     topicId: topic._id,
     platform: "linkedin",
+    scheduledDate: nextFixtureDate(),
     fullContent: GOOD_POST,
     status: "approved",
     factCheckPassed: true,
@@ -45,9 +46,9 @@ describe("scoring saved posts", () => {
     const clientId = String((await createTestClient("All posts"))._id);
     const otherId = String((await createTestClient("Other posts"))._id);
     const approved = await createPost(clientId);
-    const rejected = await createPost(clientId, { platform: "facebook", status: "rejected" });
+    const rejected = await createPost(clientId, { platform: "facebook", status: "rejected", fullContent: DISTINCT_POSTS[1] });
     const other = await createPost(otherId);
-    const prompts = installFakeLlm({ writingScore: (prompt) => (prompt.includes("plain, personal Facebook voice") ? 6 : 9) });
+    const prompts = installFakeLlm({ writingScore: (prompt) => (prompt.includes("Backups that nobody") ? 6 : 9) });
 
     expect(await requestScoring(clientId, { mode: "unscored" })).toEqual({ queued: 2 });
     expect(await processScoring({ clientId, requestedOnly: true })).toEqual({ scored: 2, skipped: 0, failed: 0 });
@@ -112,6 +113,7 @@ describe("scoring saved posts", () => {
       return {
         text: JSON.stringify({
           factualAccuracy: 90,
+          depth: 90,
           timeliness: 90,
           engagement: 90,
           originality: 90,

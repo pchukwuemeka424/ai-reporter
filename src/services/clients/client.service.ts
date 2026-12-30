@@ -17,7 +17,7 @@ export const clientInputSchema = z
     audience: z.string().trim().max(500),
     bannedPhrases: z.array(phrase).max(40),
     callToAction: z.string().trim().max(300),
-    pillarKeys: z.array(z.string()).max(20),
+    pillarKeys: z.array(z.string()).max(40),
     platforms: z.array(z.enum(["facebook", "linkedin"])).min(1),
     postingSlots: z
       .array(
@@ -32,7 +32,8 @@ export const clientInputSchema = z
     active: z.boolean(),
     generationHour: z.number().int().min(0).max(23),
     generationMinute: z.number().int().min(0).max(59),
-    dailyTopicCount: z.number().int().min(1).max(5),
+    // One post per day. Older clients may still send a higher number.
+    dailyTopicCount: z.number().int().min(1).max(5).transform(() => 1),
     topicRepeatDays: z.number().int().min(1).max(365),
     regionalRelevance: z.string().trim().max(200),
     technicalDepth: z.enum(["accessible", "balanced", "technical"]),

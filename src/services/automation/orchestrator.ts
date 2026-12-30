@@ -10,7 +10,7 @@ import { Client } from "@/models/Client";
 import { ScheduledJob } from "@/models/ScheduledJob";
 import { WorkflowRun } from "@/models/WorkflowRun";
 import { ensureDailyIngestion } from "@/services/research/ingestion.service";
-import { enqueueDailyWorkflow, runDailyWorkflow } from "@/workflows/daily-content/run";
+import { enqueueDailyWorkflow, retryScheduledJob, runDailyWorkflow } from "@/workflows/daily-content/run";
 import {
   AutomationBudgetError,
   AutomationInterruptedError,
@@ -19,7 +19,7 @@ import {
   isAutomationEnabled,
   waitForAutomation,
 } from "@/services/automation/control";
-import { automationRecipient, deliver, latestDrafts } from "@/services/automation/delivery.service";
+import { automationRecipient, deliver, postForDate } from "@/services/automation/delivery.service";
 import { formatNewsletter, prepareNewsletter } from "@/services/automation/newsletter.service";
 import { UserError } from "@/lib/errors";
 import { isCostLimitError } from "@/lib/llm/budget-error";
@@ -261,6 +261,7 @@ async function execute(job: JobDoc): Promise<string> {
   if (!client?.active) throw new UserError("This client is paused");
 
   if (kind === "generatePosts") {
+    if (await postForDate(clientId, job.date)) return "A post for this date already exists";
     let scheduled = job.scheduledJobId ? await ScheduledJob.findById(job.scheduledJobId) : null;
     if (!scheduled) {
       const queued = await enqueueDailyWorkflow({
@@ -272,12 +273,18 @@ async function execute(job: JobDoc): Promise<string> {
       scheduled = await ScheduledJob.findById(queued.job._id);
       if (!scheduled) throw new Error("Daily content job could not be created");
       await AutomationJob.updateOne({ _id: job._id }, { $set: { scheduledJobId: String(scheduled._id) } });
+      if (queued.reason === "exists") return "A post for this date already exists";
     }
-    if (scheduled.status === "completed") return "Daily posts were already prepared";
+    if (scheduled.status === "completed") return "Generation for this date already ran";
+    if (scheduled.jobType !== "daily-content") {
+      if (["queued", "running"].includes(scheduled.status)) throw new Waiting();
+      throw new UserError(scheduled.error || "Manual generation for this date failed");
+    }
     if (scheduled.status === "dead_letter") {
-      // An explicit manual retry can restart a dead-lettered daily job.
-      if (!job.manual) throw new AutomationBudgetError(scheduled.error || "Daily post generation exhausted its retries");
-      await ScheduledJob.updateOne({ _id: scheduled._id }, { $set: { status: "queued", retryCount: 0 } });
+      // An explicit manual retry can restart a dead-lettered daily job, within the retry limit.
+      if (!job.manual || !(await retryScheduledJob(String(scheduled._id)))) {
+        throw new AutomationBudgetError(scheduled.error || "Daily post generation exhausted its retries");
+      }
     }
     await assertBudget();
     try {
@@ -289,11 +296,11 @@ async function execute(job: JobDoc): Promise<string> {
       }
     }
     const finished = await ScheduledJob.findById(scheduled._id).lean();
+    if (finished?.status === "running") throw new Waiting();
     if (finished?.status !== "completed") {
       throw new Error(finished?.error || "Daily post generation did not complete");
     }
-    const drafts = await latestDrafts(clientId, finished.topicIds ?? []);
-    return `${drafts.filter((draft) => draft.status === "pending_approval").length} of ${drafts.length} posts ready`;
+    return (await postForDate(clientId, job.date)) ? "Today's post is ready for review" : "No post was needed for this date";
   }
 
   if (kind === "generateNewsletter") {
@@ -304,10 +311,14 @@ async function execute(job: JobDoc): Promise<string> {
   }
 
   if (kind === "sendPosts") {
-    const source = await dependency(job, "generatePosts");
+    const prepared = await postForDate(clientId, job.date);
+    const source = prepared
+      ? ((await AutomationJob.findOne({ key: `generatePosts:${clientId}:${job.date}` })) ?? { status: "completed", error: "", workflowRunId: undefined })
+      : await dependency(job, "generatePosts");
+    const post = prepared ?? (await postForDate(clientId, job.date));
+    if (post && post.status !== "pending_approval") return "Today's post has already been reviewed";
     const recipient = await automationRecipient(clientId);
-    const scheduled = source.scheduledJobId ? await ScheduledJob.findById(source.scheduledJobId).lean() : null;
-    const drafts = scheduled ? await latestDrafts(clientId, scheduled.topicIds ?? []) : [];
+    const drafts = post ? [post] : [];
     const { AutomationDelivery } = await import("@/models/Automation");
     let sent = 0;
     let already = 0;
@@ -325,7 +336,10 @@ async function execute(job: JobDoc): Promise<string> {
         already += 1;
         continue;
       }
-      if (draft.status !== "pending_approval") continue;
+      if ((draft.telegramMessages ?? []).some((message: { chatId: string }) => message.chatId === recipient)) {
+        already += 1;
+        continue;
+      }
       try {
         const result = await deliver({
           clientId,
@@ -333,9 +347,8 @@ async function execute(job: JobDoc): Promise<string> {
           kind: "post",
           contentId: String(draft._id),
           recipient,
-          title: draft.title || `${draft.platform} post`,
+          title: draft.title || "Daily post",
           workflowRunId: draft.workflowRunId ? String(draft.workflowRunId) : source.workflowRunId ?? undefined,
-          platform: draft.platform,
         });
         if (result) sent += 1;
       } catch (error) {
@@ -351,16 +364,16 @@ async function execute(job: JobDoc): Promise<string> {
         kind: "notice",
         contentId: "posts",
         recipient,
-        title: "No daily posts available",
+        title: "No daily post available",
         text:
           source.status === "failed"
-            ? `AI Risk Desk: today's posts for ${client.name} could not be generated. ${redact(source.error || "", 500)}`
-            : `AI Risk Desk: no posts for ${client.name} are ready for review today. Check Content Studio for details.`,
+            ? `AI Risk Desk: today's post for ${client.name} could not be generated. ${redact(source.error || "", 500)}`
+            : `AI Risk Desk: there is no post for ${client.name} today. You can generate one from the calendar.`,
         workflowRunId: source.workflowRunId ?? undefined,
       });
-      return "Sent a notice that no posts were ready";
+      return "Sent a notice that no post was ready";
     }
-    return `Sent ${sent} posts to Telegram${already ? `; ${already} already delivered` : ""}`;
+    return sent ? "Sent today's post to Telegram" : "Today's post was already delivered";
   }
 
   if (kind === "sendNewsletter") {

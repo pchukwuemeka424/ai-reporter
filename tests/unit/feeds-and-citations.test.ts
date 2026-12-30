@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseFeedDate } from "@/lib/research/fetch";
-import { RESEARCH_SOURCES, RETIRED_SOURCE_KEYS } from "@/config/defaults";
+import { CONTENT_PILLARS, PILLAR_REFERENCES, POST_ONLY_SOURCE_KEYS, RESEARCH_SOURCES, RETIRED_SOURCE_KEYS } from "@/config/defaults";
 import { findUnknownLinks } from "@/lib/content/quality";
 import { linkFactsToSources } from "@/services/topics/evidence.service";
 import { canApplyDecision } from "@/lib/approvals/validation";
@@ -18,10 +18,16 @@ const evidence = (ref: string): EvidenceRecord => ({
 });
 
 describe("feeds", () => {
-  it("retires CVE feeds from the desk defaults", () => {
-    expect(RESEARCH_SOURCES.map((source) => source.key)).not.toContain("nvd-cve");
-    expect(RESEARCH_SOURCES.map((source) => source.key)).not.toContain("cisa-kev");
-    expect(RETIRED_SOURCE_KEYS).toEqual(expect.arrayContaining(["nvd-cve", "cisa-kev"]));
+  it("restores vulnerability feeds for posts and replaces the broken ICO feed", () => {
+    const keys: string[] = RESEARCH_SOURCES.map((source) => source.key);
+    expect(keys).toEqual(expect.arrayContaining(["cisa-kev", "enisa-rss", "privacy-international"]));
+    expect(RETIRED_SOURCE_KEYS).toEqual(expect.arrayContaining(["nvd-cve", "ico-news"]));
+    expect(keys.filter((key) => RETIRED_SOURCE_KEYS.includes(key))).toEqual([]);
+    expect(POST_ONLY_SOURCE_KEYS).toContain("cisa-kev");
+  });
+
+  it("gives every category standing reference sources", () => {
+    expect(CONTENT_PILLARS.filter((pillar) => !PILLAR_REFERENCES[pillar.key]?.length).map((pillar) => pillar.key)).toEqual([]);
   });
 
   it("reads dates with European zone names", () => {

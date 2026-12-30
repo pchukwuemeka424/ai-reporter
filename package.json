@@ -16,6 +16,7 @@
     "ingest:sources": "tsx scripts/ingest-sources.ts",
     "atlas:index": "tsx scripts/create-vector-index.ts",
     "migrate:clients": "tsx scripts/migrate-clients.ts",
+    "migrate:daily-posts": "tsx scripts/migrate-daily-posts.ts",
     "docker:up": "docker compose up -d --build",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f",

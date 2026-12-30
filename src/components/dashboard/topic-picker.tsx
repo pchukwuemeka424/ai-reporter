@@ -12,6 +12,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { withClientId } from "@/components/dashboard/client-context";
 import { cn } from "@/lib/utils";
+import { useNextFreeDate } from "@/components/dashboard/generate-post";
+import { formatPostDate } from "@/components/dashboard/post-status";
 import type { IdeaScores } from "@/types";
 
 interface TopicIdea {
@@ -31,6 +33,7 @@ interface TopicIdea {
 
 interface JobStatus {
   status: "idle" | "queued" | "running" | "completed" | "failed" | "dead_letter";
+  date?: string;
   error?: string;
   needsSource?: boolean;
   step?: string;
@@ -57,12 +60,14 @@ function IdeaCard({
   clientId,
   pillarName,
   best,
+  date,
   onDrafted,
 }: {
   idea: TopicIdea;
   clientId: string;
   pillarName: string;
   best: boolean;
+  date?: string;
   onDrafted: (draftIds: string[]) => void;
 }) {
   const action = useAction();
@@ -81,8 +86,9 @@ function IdeaCard({
 
   function generate() {
     void action.run("generate", async () => {
-      await apiSend(withClientId(`/api/topics/${idea._id}/generate`, clientId), "POST", { sourceUrl: sourceUrl.trim() });
+      await apiSend(withClientId(`/api/topics/${idea._id}/generate`, clientId), "POST", { sourceUrl: sourceUrl.trim(), date: date || undefined });
       setSourceUrl("");
+      await queryClient.invalidateQueries({ queryKey: ["jobs", clientId] });
       await queryClient.invalidateQueries({ queryKey: statusKey });
     });
   }
@@ -152,7 +158,7 @@ function IdeaCard({
           <p role="alert" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm">
             {job.data?.needsSource
               ? `There was not enough evidence to write this safely. ${job.data.error ?? ""} Add a link to an article or official page about it, then try again.`
-              : `The posts could not be written. ${job.data?.error ?? ""}`}
+              : `No post was saved. ${job.data?.error ?? ""}`}
           </p>
         ) : null}
         {job.data?.needsSource ? (
@@ -170,12 +176,12 @@ function IdeaCard({
             {job.data?.workerOffline
               ? "Queued, but the background worker is not running. Start it with npm run worker."
               : status === "queued"
-                ? "Queued"
+                ? `Queued${job.data?.date ? ` for ${formatPostDate(job.data.date)}` : ""}`
                 : `${job.data?.step ?? "Gathering evidence"} is working`}
           </p>
         ) : done ? (
           <p role="status" className="text-sm font-medium text-emerald-700">
-            Posts written. Review them below.
+            Post written{job.data?.date ? ` for ${formatPostDate(job.data.date)}` : ""}. Review it below.
           </p>
         ) : (
           <Button
@@ -185,7 +191,7 @@ function IdeaCard({
             onClick={generate}
           >
             <Sparkles className="size-4" />
-            {action.pending ? "Starting…" : status === "failed" ? "Try again" : "Generate posts"}
+            {action.pending ? "Starting…" : status === "failed" ? "Try again" : "Generate post"}
           </Button>
         )}
       </div>
@@ -212,6 +218,8 @@ export function TopicPicker({
     queryFn: () => apiGet<{ items: TopicIdea[] }>(withClientId("/api/topics/ideas", clientId)),
   });
   const items = ideas.data?.items ?? [];
+  const free = useNextFreeDate(clientId, items.length > 0);
+  const [date, setDate] = useState("");
 
   function submit(event: FormEvent) {
     event.preventDefault();
@@ -274,8 +282,13 @@ export function TopicPicker({
         <div className="mt-4">
           <p className="mb-3 text-xs text-muted-foreground">
             {items[0].seedTopic ? `Versions of “${items[0].seedTopic}”. ` : ""}
-            Each idea is on the calendar, one day at a time. Scores are the AI editor&apos;s estimates, not results from past posts.
+            Scores are the AI editor&apos;s estimates. An idea reaches the calendar only after its post passes review.
           </p>
+          <div className="mb-3 flex flex-wrap items-center gap-2">
+            <Label htmlFor="picker-date">Date for the post</Label>
+            <Input id="picker-date" type="date" className="w-44" value={date || free.data?.nextFreeDate || ""} onChange={(event) => setDate(event.target.value)} />
+            <span className="text-xs text-muted-foreground">{date ? "One post per day." : "The next free date. One post per day."}</span>
+          </div>
           <ul className="grid gap-3 @3xl/main:grid-cols-2 @5xl/main:grid-cols-3">
             {items.map((idea, index) => (
               <IdeaCard
@@ -283,8 +296,12 @@ export function TopicPicker({
                 idea={idea}
                 clientId={clientId}
                 best={index === 0}
+                date={date}
                 pillarName={pillars.find((pillar) => pillar.key === idea.pillarKey)?.name ?? idea.pillarKey}
-                onDrafted={onDrafted}
+                onDrafted={(ids) => {
+                  setDate("");
+                  onDrafted(ids);
+                }}
               />
             ))}
           </ul>

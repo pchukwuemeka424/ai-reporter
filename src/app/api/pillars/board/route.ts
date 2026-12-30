@@ -1,15 +1,13 @@
-import { addDays } from "date-fns";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { z } from "zod";
 import { deskPillarKeysForClient, HIDDEN_TOPIC_STATUSES, RETIRED_PILLAR_KEYS } from "@/config/defaults";
-import { isCveHeadline } from "@/lib/topics/scoring";
+import { shiftDate } from "@/lib/content/post-state";
 import { withClient } from "@/lib/api/guarded";
 import { jsonOk } from "@/lib/api/http";
 import { UserError } from "@/lib/errors";
 import { Client } from "@/models/Client";
 import { ContentDraft } from "@/models/ContentDraft";
 import { ContentPillar } from "@/models/ContentPillar";
-import { Publication } from "@/models/Publication";
 import { Topic } from "@/models/Topic";
 
 type TopicDisplayStatus = "published" | "approved" | "pending" | "drafted" | "selected" | "discovered";
@@ -56,8 +54,6 @@ export async function GET(request: Request) {
     const today = zonedDay(new Date(), timeZone);
     const month = today.slice(0, 7);
     const range = monthBounds(month, timeZone);
-    const todayStart = dayStart(today, timeZone);
-    const weekEnd = addDays(todayStart, 7);
     const pillarKeys = deskPillarKeysForClient(client.pillarKeys);
     const pillarFilter = { key: { $in: pillarKeys } };
 
@@ -66,7 +62,7 @@ export async function GET(request: Request) {
       status: { $nin: HIDDEN_TOPIC_STATUSES },
       pillarKey: { $nin: RETIRED_PILLAR_KEYS },
     };
-    const [pillars, recentRaw, topicCounts, totalTopics, monthTopics, lastMonthTopics, publishedTopics, publishedThisMonth, publishedLastMonth, scheduledResearch, publications, pendingReview] =
+    const [pillars, recent, topicCounts, totalTopics, monthTopics, lastMonthTopics, publishedTopics, publishedThisMonth, publishedLastMonth, scheduledTopics, pendingReview] =
       await Promise.all([
         ContentPillar.find(pillarFilter).lean(),
         Topic.find(activeTopic).sort({ createdAt: -1 }).limit(40).lean(),
@@ -80,19 +76,13 @@ export async function GET(request: Request) {
         Topic.countDocuments({ clientId, $or: [{ status: "published" }, { lastPublishedAt: { $ne: null } }] }),
         Topic.countDocuments({ clientId, status: "published", lastPublishedAt: { $gte: range.start, $lt: range.end } }),
         Topic.countDocuments({ clientId, status: "published", lastPublishedAt: { $gte: range.previousStart, $lt: range.start } }),
-        Topic.find({
-          ...activeTopic,
-          status: { $nin: [...HIDDEN_TOPIC_STATUSES, "published"] },
-          researchDate: { $gte: todayStart, $lt: weekEnd },
-        })
-          .select("_id")
-          .lean(),
-        Publication.find({ clientId, scheduledFor: { $gte: todayStart, $lt: weekEnd } })
-          .select("draftId scheduledFor status")
-          .lean(),
+        ContentDraft.countDocuments({
+          clientId,
+          scheduledDate: { $gte: today, $lt: shiftDate(today, 7) },
+          status: { $ne: "rejected" },
+        }),
         ContentDraft.countDocuments({ clientId, status: "pending_approval" }),
       ]);
-    const recent = recentRaw.filter((topic) => !isCveHeadline(topic.title, topic.description || ""));
     const drafts = recent.length
       ? await ContentDraft.find({ clientId, topicId: { $in: recent.map((topic) => topic._id) } }).select("topicId status").lean()
       : [];
@@ -122,15 +112,6 @@ export async function GET(request: Request) {
       list.push(draft.status);
       draftsByTopic.set(key, list);
     }
-
-    const publicationDraftIds = publications.map((item) => item.draftId);
-    const publicationDrafts = publicationDraftIds.length
-      ? await ContentDraft.find({ _id: { $in: publicationDraftIds } }).select("topicId").lean()
-      : [];
-    const scheduledTopicIds = new Set([
-      ...publicationDrafts.map((draft) => String(draft.topicId)),
-      ...scheduledResearch.map((topic) => String(topic._id)),
-    ]);
 
     const topicCountByPillar = new Map(topicCounts.map((row) => [row._id, row.count]));
     const monthCountByPillar = new Map(monthDistribution.map((row) => [row._id, row.count]));
@@ -166,7 +147,7 @@ export async function GET(request: Request) {
         totalTopics,
         topicsChangePct: changePct(monthTopics, lastMonthTopics),
         topicsThisMonth: monthTopics,
-        scheduledTopics: scheduledTopicIds.size,
+        scheduledTopics,
         publishedTopics,
         publishedChangePct: changePct(publishedThisMonth, publishedLastMonth),
         pendingReview,
@@ -191,7 +172,7 @@ export async function PATCH(request: Request) {
   return withClient(
     request,
     async (client) => {
-      const body = z.object({ order: z.array(z.string().trim().min(2)).min(1).max(20) }).parse(await request.json());
+      const body = z.object({ order: z.array(z.string().trim().min(2)).min(1).max(40) }).parse(await request.json());
       const pillars = await ContentPillar.find({ key: { $in: body.order } }).select("key").lean();
       const allowed = new Set(pillars.map((pillar) => pillar.key));
       const order = body.order.filter((key) => allowed.has(key));

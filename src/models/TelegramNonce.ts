@@ -7,6 +7,8 @@ const telegramNonceSchema = new Schema(
     action: { type: String, required: true },
     telegramUserId: { type: String, required: true },
     contentHash: { type: String },
+    /** The post status the button was issued for. */
+    status: { type: String },
     usedAt: { type: Date },
     expiresAt: { type: Date, required: true },
   },

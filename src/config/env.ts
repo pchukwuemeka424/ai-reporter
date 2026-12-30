@@ -61,7 +61,7 @@ const envSchema = z.object({
   FACEBOOK_GRAPH_VERSION: z.string().default("v27.0"),
   DAILY_CRON_HOUR: z.coerce.number().int().min(0).max(23).default(APP_DEFAULTS.dailyHour),
   DAILY_CRON_MINUTE: z.coerce.number().int().min(0).max(59).default(APP_DEFAULTS.dailyMinute),
-  DAILY_TOPIC_COUNT: z.coerce.number().int().min(1).max(5).default(APP_DEFAULTS.dailyTopicCount),
+  DAILY_TOPIC_COUNT: z.coerce.number().int().min(1).max(5).default(APP_DEFAULTS.dailyTopicCount).transform(() => 1),
   TOPIC_REPEAT_DAYS: z.coerce.number().int().positive().default(APP_DEFAULTS.topicRepeatDays),
   QUALITY_MINIMUM_SCORE: z.coerce.number().min(0).max(100).default(APP_DEFAULTS.qualityMinimumScore),
   MAX_REVISION_ATTEMPTS: z.coerce.number().int().min(1).max(6).default(APP_DEFAULTS.maxRevisionAttempts),

@@ -74,12 +74,19 @@ const stringList = z.preprocess((value) => {
   return value;
 }, z.array(z.string()));
 
+/** Optional text. Models often send null for a field they left out. */
+const optionalString = z.preprocess((value) => (value == null ? "" : coerceLooseString(value)), z.string());
+const optionalList = z.preprocess((value) => (value == null ? [] : value), stringList);
+
 export const assignmentOutputSchema = z.object({
   assignmentTitle: looseString,
   description: looseString,
   pillarKey: looseString,
-  discussionQuestion: looseString,
-  whyItMatters: looseString,
+  discussionQuestion: optionalString,
+  whyItMatters: optionalString,
+  /** Refs of the candidate sources this assignment rests on. */
+  sourceRefs: optionalList,
+  kind: optionalString,
 });
 
 export const researchOutputSchema = z.object({
@@ -109,43 +116,29 @@ export const verificationOutputSchema = z.object({
 });
 
 export const riskOutputSchema = z.object({
-  technicalImpact: looseString,
-  businessImpact: looseString,
-  privacyImpact: looseString,
-  organisationalRisk: looseString,
-  consequences: looseString,
-  prevention: stringList,
-  mitigation: stringList,
-  recommendedPractices: stringList,
-  plainLanguageExplanation: looseString,
-  schoolOrChildImpact: looseString.optional().default(""),
-  attackerPattern: looseString.optional().default(""),
+  mechanism: looseString,
+  whyItMatters: looseString,
+  businessImpact: optionalString,
+  risks: optionalString,
+  opportunities: optionalString,
+  tradeOffs: optionalString,
+  implementationChallenges: optionalString,
+  keyInsight: optionalString,
+  recommendedPractices: optionalList,
 });
-
-const platformPlanSchema = z
-  .object({
-    audience: looseString.default(""),
-    hook: looseString.default(""),
-    exampleScenario: looseString.default(""),
-    discussionQuestion: looseString.default(""),
-  })
-  .optional()
-  .catch(undefined);
 
 export const strategyOutputSchema = z.object({
   chosenHookUnsupported: looseBoolean.optional().catch(false),
-  linkedinPlan: platformPlanSchema,
-  facebookPlan: platformPlanSchema,
-  audience: looseString,
+  audience: optionalString,
   angle: looseString,
-  timeliness: looseString,
-  engagementOpportunity: looseString,
-  originality: looseString,
-  facebookSuitability: looseString,
-  linkedinSuitability: looseString,
-  discussionQuestion: looseString,
-  hook: looseString.optional().default(""),
-  exampleScenario: looseString.optional().default(""),
+  format: optionalString,
+  openingStyle: optionalString,
+  closingStyle: optionalString,
+  discussionQuestion: optionalString,
+  hook: optionalString,
+  exampleScenario: optionalString,
+  takeaway: optionalString,
+  requiredRegions: optionalList,
 });
 
 export const topicIdeasOutputSchema = z.object({
@@ -157,7 +150,7 @@ export const topicIdeasOutputSchema = z.object({
         hook: looseString,
         audience: looseString,
         pillarKey: looseString,
-        discussionQuestion: looseString,
+        discussionQuestion: optionalString,
         hookStrength: looseNumber,
         discussionPotential: looseNumber,
         audienceRelevance: looseNumber,
@@ -170,8 +163,9 @@ export const topicIdeasOutputSchema = z.object({
 });
 
 export const writerOutputSchema = z.object({
-  content: looseString,
-  hashtags: stringList.default([]),
+  // The post itself must be real text. Coercing an object here would publish JSON.
+  content: z.string().trim().min(1),
+  hashtags: optionalList,
 });
 
 export const factCheckOutputSchema = z.object({
@@ -189,6 +183,7 @@ export const safetyOutputSchema = z.object({
 
 export const qualityOutputSchema = z.object({
   factualAccuracy: looseNumber,
+  depth: looseNumber,
   timeliness: looseNumber,
   engagement: looseNumber,
   originality: looseNumber,
@@ -200,5 +195,7 @@ export const qualityOutputSchema = z.object({
   ),
   grammarIssues: stringList.default([]),
   writingIssues: stringList.default([]),
+  editorialIssues: optionalList,
+  duplicateOfEarlier: z.preprocess((value) => value ?? false, looseBoolean).catch(false),
   notes: looseString.default(""),
 });

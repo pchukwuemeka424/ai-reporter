@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { withClient } from "@/lib/api/guarded";
 import { jsonOk } from "@/lib/api/http";
+import { ContentDraft } from "@/models/ContentDraft";
 import { Publication } from "@/models/Publication";
 import { resolvePublication } from "@/services/publishing/publish.service";
 
 export async function GET(request: Request) {
   return withClient(request, async (client) => {
-    const items = await Publication.find({ clientId: client._id }).sort({ scheduledFor: -1 }).limit(100).lean();
+    const items = await Publication.find({ clientId: client._id, draftId: { $nin: await ContentDraft.distinct("_id", { clientId: client._id, deletedAt: { $ne: null } }) } }).sort({ scheduledFor: -1 }).limit(100).lean();
     return jsonOk({ items });
   });
 }

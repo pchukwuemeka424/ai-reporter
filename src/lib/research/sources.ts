@@ -1,4 +1,4 @@
-import { fetchReadableDocument, fetchRssItems } from "@/lib/research/fetch";
+import { fetchJson, fetchListingItems, fetchReadableDocument, fetchRssItems } from "@/lib/research/fetch";
 import { ResearchSource } from "@/models/ResearchSource";
 import { ResearchSourceRegistry } from "@/models/ResearchSourceRegistry";
 import { hashContent } from "@/lib/rag/extract";
@@ -44,6 +44,9 @@ interface KevPayload {
 }
 
 const KEV_LIMIT = 25;
+const KEV_DAILY_LIMIT = 8;
+/** Added feeds contribute fewer items so the daily pull stays quick. */
+const EXTRA_FEED_LIMIT = 8;
 const NVD_PAGE = 50;
 
 export function extractCves(text: string): string[] {
@@ -139,18 +142,31 @@ export function parseKev(payload: KevPayload, limit = KEV_LIMIT): IntelligenceIt
 }
 
 export async function ingestConfiguredSources(workflowRunId?: string): Promise<IntelligenceItem[]> {
-  const { RETIRED_SOURCE_KEYS } = await import("@/config/defaults");
+  const { POST_ONLY_SOURCE_KEYS, RETIRED_SOURCE_KEYS } = await import("@/config/defaults");
   const registries = await ResearchSourceRegistry.find({ enabled: true, key: { $nin: RETIRED_SOURCE_KEYS } }).lean();
   const items: IntelligenceItem[] = [];
 
   for (const source of registries) {
     try {
-      if (source.type === "nvd" || source.type === "cisa-kev") {
+      if (source.type === "nvd") {
         continue;
       }
-      if (source.type === "rss") {
-        const feed = await fetchRssItems(source.url);
-        for (const entry of feed.items) {
+      if (source.type === "cisa-kev") {
+        for (const item of parseKev(await fetchJson<KevPayload>(source.url), KEV_DAILY_LIMIT)) {
+          items.push(await persistSource(item, `${item.title}. ${item.summary}`, workflowRunId));
+        }
+      }
+      if (source.type === "rss" || source.type === "html") {
+        const feed = source.type === "html" ? await fetchListingItems(source.url) : await fetchRssItems(source.url);
+        const extra = POST_ONLY_SOURCE_KEYS.includes(source.key);
+        for (const entry of extra ? feed.items.slice(0, EXTRA_FEED_LIMIT) : feed.items) {
+          if (extra) {
+            const known = await ResearchSource.updateOne(
+              { url: entry.url, sourceKey: source.key },
+              { $set: { lastSeenAt: new Date() } },
+            );
+            if (known.matchedCount) continue;
+          }
           let retrieved = false;
           let text = entry.summary;
           try {

@@ -1,5 +1,6 @@
+import { latestByPlatform, latestMetricsByDraft } from "@/lib/content/metrics";
+import { publishedPlatforms } from "@/lib/content/post-state";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
-import { HIDDEN_TOPIC_STATUSES } from "@/config/defaults";
 import { connectDatabase } from "@/lib/database/connection";
 import { UserError } from "@/lib/errors";
 import { Client } from "@/models/Client";
@@ -55,30 +56,6 @@ function topicIdOf(topicId: unknown) {
   return String(topicId);
 }
 
-function latestMetricsByDraft(
-  records: Array<{
-    draftId: unknown;
-    publishedAt: Date;
-    reactions?: number;
-    comments?: number;
-    shares?: number;
-    impressions?: number;
-    reach?: number;
-    engagementRate?: number;
-    createdAt?: Date;
-  }>,
-) {
-  const latest = new Map<string, (typeof records)[number]>();
-  for (const record of records) {
-    const key = String(record.draftId);
-    const current = latest.get(key);
-    const currentTime = current?.createdAt?.getTime() ?? current?.publishedAt.getTime() ?? 0;
-    const nextTime = record.createdAt?.getTime() ?? record.publishedAt.getTime();
-    if (!current || nextTime >= currentTime) latest.set(key, record);
-  }
-  return latest;
-}
-
 function monthLabel(month: string, timeZone: string) {
   return formatInTimeZone(fromZonedTime(`${month}-01T12:00:00`, timeZone), timeZone, "MMMM yyyy");
 }
@@ -110,13 +87,10 @@ export async function monthlyReport(clientId: string, month: string) {
       publishedAt: { $gte: range.previousStart, $lt: range.start },
     }).lean(),
     ContentPillar.find().lean(),
-    Topic.find({
-      clientId,
-      researchDate: { $gte: range.end, $lt: range.nextEnd },
-      status: { $nin: HIDDEN_TOPIC_STATUSES },
-    })
-      .select("title pillarKey")
-      .lean(),
+    ContentDraft.find({ clientId, scheduledDate: { $regex: `^${range.nextMonth}-` }, status: { $ne: "rejected" } })
+      .select("topicId")
+      .lean()
+      .then((next) => Topic.find({ clientId, _id: { $in: next.map((draft) => draft.topicId) } }).select("title pillarKey").lean()),
   ]);
 
   const topicIds = [...new Set([...drafts, ...previousDrafts].map((draft) => topicIdOf(draft.topicId)).filter(Boolean))];
@@ -131,6 +105,7 @@ export async function monthlyReport(clientId: string, month: string) {
   const citedById = new Map(citedSources.map((source) => [String(source._id), source]));
   const pillarName = new Map(pillars.map((pillar) => [pillar.key, pillar.name]));
   const metricsByDraft = latestMetricsByDraft(analyticsRecords);
+  const byPlatform = latestByPlatform(analyticsRecords);
 
   const currentMetrics = drafts.flatMap((draft) => {
     const metrics = metricsByDraft.get(String(draft._id));
@@ -165,8 +140,10 @@ export async function monthlyReport(clientId: string, month: string) {
       (draft) => draft.publishedAt && formatInTimeZone(draft.publishedAt, timeZone, "yyyy-MM-dd") === day,
     );
     const dayMetrics = dayDrafts.flatMap((draft) => {
-      const metrics = metricsByDraft.get(String(draft._id));
-      return metrics ? [{ ...metrics, platform: draft.platform }] : [];
+      return (["facebook", "linkedin"] as const).flatMap((platform) => {
+      const metrics = byPlatform.get(`${String(draft._id)}:${platform}`);
+      return metrics ? [{ ...metrics, platform }] : [];
+      });
     });
     return {
       date: day,
@@ -177,9 +154,9 @@ export async function monthlyReport(clientId: string, month: string) {
   });
 
   const platforms = (["facebook", "linkedin"] as const).map((platform) => {
-    const platformDrafts = drafts.filter((draft) => draft.platform === platform);
+    const platformDrafts = drafts.filter((draft) => publishedPlatforms(draft).includes(platform) || byPlatform.has(`${String(draft._id)}:${platform}`));
     const platformMetrics = platformDrafts.flatMap((draft) => {
-      const metrics = metricsByDraft.get(String(draft._id));
+      const metrics = byPlatform.get(`${String(draft._id)}:${platform}`);
       return metrics ? [metrics] : [];
     });
     const platformEngagement = platformMetrics.reduce((sum, item) => sum + engagementOf(item), 0);
@@ -352,7 +329,8 @@ export async function monthlyReport(clientId: string, month: string) {
     previousMonthLabel: previousLabel,
     posts: drafts.map((draft) => ({
       id: String(draft._id),
-      platform: draft.platform,
+      platform: publishedPlatforms(draft)[0],
+        platforms: publishedPlatforms(draft),
       publishedAt: draft.publishedAt,
       status: draft.status,
       excerpt: draft.fullContent.slice(0, 180),

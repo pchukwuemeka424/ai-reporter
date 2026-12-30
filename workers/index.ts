@@ -9,7 +9,7 @@ import { syncClientSchedules, syncPublishScheduler } from "../src/lib/queue/sche
 import { logger } from "../src/lib/logging/logger";
 import { enqueueDailyWorkflow, runDailyWorkflow } from "../src/workflows/daily-content/run";
 import { pollTelegramUpdates } from "../src/lib/telegram/bot";
-import { ensureDefaults } from "../src/services/settings/settings.service";
+import { ensureDefaults, resolveProviderSecret } from "../src/services/settings/settings.service";
 import { beatWorkerHeartbeat } from "../src/lib/queue/heartbeat";
 import { runRevisionJob } from "../src/services/approvals/revision-job";
 import { processScoring } from "../src/services/content/scoring.service";
@@ -62,7 +62,10 @@ async function main() {
         triggeredBy: "schedule",
         deferredDelivery: true,
       });
-      if (!queued.duplicate) await runDailyWorkflow(String(queued.job._id));
+      // A retried queue entry finds its own failed job. The database limits how often that can run.
+      if (!queued.duplicate || (job.attemptsMade > 0 && queued.job.status === "failed")) {
+        await runDailyWorkflow(String(queued.job._id));
+      }
     },
     { connection, concurrency: 3, lockDuration: 60_000, stalledInterval: 30_000 },
   );
@@ -185,10 +188,17 @@ async function main() {
 
   if (env.TELEGRAM_POLLING) {
     let offset = 0;
+    let polledToken: string | undefined;
     const loop = async () => {
       if (stopping) return;
       try {
         if (await hasLiveTelegramConfig()) {
+          // Update offsets belong to one bot, so start over when the token changes.
+          const token = await resolveProviderSecret("telegram");
+          if (token !== polledToken) {
+            polledToken = token;
+            offset = 0;
+          }
           offset = await pollTelegramUpdates(offset);
         }
       } catch (error) {

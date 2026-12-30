@@ -179,3 +179,66 @@ export function topicMatchScore(query: string, title: string, body: string): num
 export function overlapScore(query: string, text: string): number {
   return jaccard(query, text);
 }
+
+/** Signals for each category, used to place and filter evidence for daily posts. */
+const CATEGORY_SIGNALS: Array<[string, RegExp]> = [
+  ["dlp-data-protection", /\b(data loss prevention|dlp|exfiltrat\w*|insider (?:threat|risk)s?|data classification|data leakage)\b/i],
+  ["llm-model-security", /\b(prompt injection|model poisoning|data poisoning|llm security|model weights|excessive agency|llm (?:vulnerabilit\w*|attacks?|risks?)|guardrails?)\b/i],
+  ["ai-governance-responsible-ai", /\b(ai governance|responsible ai|ai ethics|ai oversight|ai accountability|ai transparency|trustworthy ai|ai regulation|ai policy|algorithmic (?:bias|accountability))\b/i],
+  ["ai-adoption-implementation", /\b(ai adoption|enterprise ai|ai (?:pilots?|deployment|implementation|strategy|roi|use cases?)|mlops|llmops|hallucinations?|retrieval[- ]augmented)\b/i],
+  ["deepfake-image-ai", /\b(deepfakes?|synthetic media|content credentials|c2pa|manipulated (?:images?|video))\b/i],
+  ["schools-and-children", /\b(children|child|kids|teens?|teenagers?|schools?|pupils?|parental|grooming|cyberbullying|minors)\b/i],
+  ["ai-agents-everyday", /\b(ai agents?|agentic|mcp|model context protocol|copilots?|ai assistants?)\b/i],
+  ["uncensored-ai-phishing", /\b(phish\w*|uncensored|jailbr\w*|social engineering|business email compromise|smishing|vishing)\b/i],
+  ["ai-attacker-tradecraft", /\b(voice clon\w*|cloned voices?|impersonat\w*|ai[- ](?:powered|assisted|generated|driven) (?:attacks?|scams?|fraud|malware)|scams?|fraud)\b/i],
+  ["business-ai-risk", /\b(shadow ai|ai risks?|confidential (?:data|files|information))\b/i],
+  ["emerging-tech-risks", /\b(quantum|post-quantum|facial recognition|biometric\w*|internet of things|iot|wearables?|brain[- ]computer|autonomous (?:systems|vehicles))\b/i],
+  ["cyber-threats-vulnerabilities", /\b(cve-\d{4}-\d+|vulnerabilit(?:y|ies)|zero[- ]day|ransomware|malware|exploit\w*|botnet|infostealer|backdoor|threat actors?|apt\d*|supply chain attack|data breach|cyber ?attack)\b/i],
+  ["data-protection-privacy", /\b(privacy|data protection|personal data|surveillance|tracking|consent|encryption|data minimi[sz]ation)\b/i],
+  ["cybersecurity-practice", /\b(cyber ?security|zero trust|authentication|mfa|multi-?factor|incident response|access control|identity|backups?|security operations|soc|threat intelligence|resilience)\b/i],
+  ["digital-transformation", /\b(digital transformation|moderni[sz]ation|legacy systems?|technical debt|cloud migration|microservices|replatform\w*|automation)\b/i],
+  ["business-technology-innovation", /\b(cios?|ctos?|it (?:strategy|governance|spending|leaders?)|vendor lock-in|third[- ]party risk|procurement|innovation|observability|platform engineering|saas)\b/i],
+  ["everyday-technology", /\b(passkeys?|password managers?|passwords?|vpns?|smartphones?|wi-?fi|cookies|accessibility|smart home|browsers?|apps?)\b/i],
+];
+
+const OFF_TOPIC = /\b(webinar|sponsored|giveaway|coupon|discount code|best deals?|black friday|cyber monday|hiring|job openings?|podcast|webcast|press release|earnings call|stock price)\b/i;
+
+/** The category a story fits best, or null when none of the signals match. */
+export function classifyStory(title: string, summary = "", allowed?: readonly string[]): string | null {
+  const open = (key: string) => !allowed || allowed.includes(key);
+  if (isVibeCodingStory(title, summary) && open("vibe-coding-security")) return "vibe-coding-security";
+  const body = summary.slice(0, 1200);
+  let best: string | null = null;
+  let bestScore = 0;
+  for (const [key, signal] of CATEGORY_SIGNALS) {
+    if (!open(key)) continue;
+    const all = new RegExp(signal.source, "gi");
+    const score = (signal.test(title) ? 3 : 0) + Math.min(3, new Set((body.match(all) ?? []).map((hit) => hit.toLowerCase())).size);
+    if (score > bestScore) {
+      best = key;
+      bestScore = score;
+    }
+  }
+  return bestScore >= 2 ? best : null;
+}
+
+/** Broader selection for daily posts. The newsletter keeps using isDeskEvidence. */
+export function isPostEvidence(title: string, summary = ""): boolean {
+  if (OFF_TOPIC.test(title)) return false;
+  return isDeskEvidence(title, summary) || classifyStory(title, summary) !== null;
+}
+
+export function scorePostCandidate(item: IntelligenceItem, previousTitles: string[], now = new Date()): TopicScoreBreakdown {
+  const base = scoreTopicCandidate(item, previousTitles, now);
+  const relevance = Math.max(base.relevance, classifyStory(item.title, "") ? 80 : 60);
+  const significance = item.reliability === "official" || item.reliability === "primary" ? 80 : item.reliability === "reputable" ? 68 : 45;
+  const audienceInterest = Math.round((relevance + significance) / 2);
+  const scores = { ...base, relevance, significance, audienceInterest };
+  const total = Math.round(
+    (Object.keys(TOPIC_SCORE_WEIGHTS) as Array<keyof typeof TOPIC_SCORE_WEIGHTS>).reduce(
+      (sum, key) => sum + scores[key] * TOPIC_SCORE_WEIGHTS[key],
+      0,
+    ),
+  );
+  return { ...scores, total };
+}

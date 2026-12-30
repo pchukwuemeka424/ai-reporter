@@ -35,3 +35,32 @@ export function nextPostingSlot(
   }
   return null;
 }
+
+export const DEFAULT_PUBLISH_TIME = "09:00";
+
+/**
+ * When to publish on the post's own date. Uses a configured slot for that
+ * weekday or the default time. If that time has passed today, publishes
+ * shortly. Returns null when the date itself has passed.
+ */
+export function publishTimeOn(
+  date: string,
+  slots: PostingSlot[],
+  platform: string,
+  timezone: string,
+  now = new Date(),
+): Date | null {
+  const today = formatInTimeZone(now, timezone, "yyyy-MM-dd");
+  if (date < today) return null;
+  const earliest = new Date(now.getTime() + 2 * 60 * 1000);
+  const weekday = new Date(`${date}T12:00:00Z`).getUTCDay();
+  const times = slots
+    .filter((slot) => slot.weekday === weekday && (!slot.platform || slot.platform === platform))
+    .map((slot) => slot.time)
+    .sort();
+  for (const time of times.length ? times : [DEFAULT_PUBLISH_TIME]) {
+    const instant = fromZonedTime(`${date}T${time}:00`, timezone);
+    if (instant >= earliest) return instant;
+  }
+  return earliest;
+}

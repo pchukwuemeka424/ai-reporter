@@ -1,3 +1,5 @@
+import { latestByPlatform, latestMetricsByDraft } from "@/lib/content/metrics";
+import { publishedPlatforms } from "@/lib/content/post-state";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { z } from "zod";
 import { withClient } from "@/lib/api/guarded";
@@ -60,31 +62,6 @@ function topicIdOf(topicId: unknown) {
   return String(topicId);
 }
 
-function latestMetricsByDraft(
-  records: Array<{
-    draftId: unknown;
-    platform: string;
-    publishedAt: Date;
-    reactions?: number;
-    comments?: number;
-    shares?: number;
-    impressions?: number;
-    reach?: number;
-    engagementRate?: number;
-    createdAt?: Date;
-  }>,
-) {
-  const latest = new Map<string, (typeof records)[number]>();
-  for (const record of records) {
-    const key = String(record.draftId);
-    const current = latest.get(key);
-    const currentTime = current?.createdAt?.getTime() ?? current?.publishedAt.getTime() ?? 0;
-    const nextTime = record.createdAt?.getTime() ?? record.publishedAt.getTime();
-    if (!current || nextTime >= currentTime) latest.set(key, record);
-  }
-  return latest;
-}
-
 export async function GET(request: Request) {
   return withClient(request, async (client) => {
     const clientId = String(client._id);
@@ -96,7 +73,7 @@ export async function GET(request: Request) {
     const publishedFilter = { clientId, status: { $in: ["published", "manually_published"] } };
 
     const [items, publishedDrafts, previousDrafts, allPublishedDrafts, pillars, runs, previousCost] = await Promise.all([
-      ContentAnalytics.find({ clientId: client._id }).sort({ publishedAt: -1 }).limit(100).lean(),
+      ContentAnalytics.find({ clientId: client._id, draftId: { $nin: await ContentDraft.distinct("_id", { clientId: client._id, deletedAt: { $ne: null } }) } }).sort({ publishedAt: -1 }).limit(100).lean(),
       ContentDraft.find({
         ...publishedFilter,
         publishedAt: { $gte: range.start, $lt: range.end },
@@ -131,6 +108,7 @@ export async function GET(request: Request) {
     const topicById = new Map(topics.map((topic) => [String(topic._id), topic]));
     const pillarName = new Map(pillars.map((pillar) => [pillar.key, pillar.name]));
     const metricsByDraft = latestMetricsByDraft(analyticsRecords);
+  const byPlatform = latestByPlatform(analyticsRecords);
     const currentMetrics = publishedDrafts.flatMap((draft) => {
       const metrics = metricsByDraft.get(String(draft._id));
       return metrics ? [metrics] : [];
@@ -156,8 +134,10 @@ export async function GET(request: Request) {
         (draft) => draft.publishedAt && formatInTimeZone(draft.publishedAt, timeZone, "yyyy-MM-dd") === day,
       );
       const dayMetrics = dayDrafts.flatMap((draft) => {
-        const metrics = metricsByDraft.get(String(draft._id));
-        return metrics ? [{ ...metrics, platform: draft.platform }] : [];
+        return (["facebook", "linkedin"] as const).flatMap((platform) => {
+        const metrics = byPlatform.get(`${String(draft._id)}:${platform}`);
+        return metrics ? [{ ...metrics, platform }] : [];
+        });
       });
       return {
         date: day,
@@ -168,9 +148,9 @@ export async function GET(request: Request) {
     });
 
     const platforms = (["facebook", "linkedin"] as const).map((platform) => {
-      const platformDrafts = publishedDrafts.filter((draft) => draft.platform === platform);
+      const platformDrafts = publishedDrafts.filter((draft) => publishedPlatforms(draft).includes(platform) || byPlatform.has(`${String(draft._id)}:${platform}`));
       const platformMetrics = platformDrafts.flatMap((draft) => {
-        const metrics = metricsByDraft.get(String(draft._id));
+        const metrics = byPlatform.get(`${String(draft._id)}:${platform}`);
         return metrics ? [metrics] : [];
       });
       const platformEngagement = platformMetrics.reduce((sum, item) => sum + engagementOf(item), 0);
@@ -208,7 +188,8 @@ export async function GET(request: Request) {
         title: topic?.title || draft.title || "Untitled draft",
         pillarKey: topic?.pillarKey || "",
         pillarName: topic?.pillarKey ? (pillarName.get(topic.pillarKey) ?? topic.pillarKey) : "Unassigned",
-        platform: draft.platform,
+        platform: publishedPlatforms(draft)[0],
+        platforms: publishedPlatforms(draft),
         publishedAt: draft.publishedAt,
         engagement: postEngagement,
         reach: reachOf(metrics),
@@ -268,15 +249,15 @@ export async function GET(request: Request) {
         topModel: topModel ? topModel[0] : "",
         topModelShare: topModel && runs.length ? Math.round((topModel[1] / runs.length) * 100) : 0,
       },
-      recordableDrafts: allPublishedDrafts.map((draft) => {
+      recordableDrafts: allPublishedDrafts.flatMap((draft) => publishedPlatforms(draft).map((platform) => {
         const topic = topicById.get(topicIdOf(draft.topicId));
         return {
           id: String(draft._id),
-          platform: draft.platform,
+          platform,
           title: topic?.title || draft.title || "Untitled draft",
           publishedAt: draft.publishedAt,
         };
-      }),
+      })),
     });
   });
 }

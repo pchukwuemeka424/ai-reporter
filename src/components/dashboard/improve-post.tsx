@@ -54,7 +54,7 @@ export function ImprovePost({
     previous.current = { draftId, status: state.status };
     if (before?.draftId === draftId && before.status === "running" && state.status !== "running") {
       void Promise.all(
-        ["post-scores", "drafts", "draft", "approvals-board", "approvals-count", "publications"].map((key) =>
+        ["post-scores", "drafts", "draft", "approvals-board", "approvals-count", "publications", "calendar", "overview"].map((key) =>
           queryClient.invalidateQueries({ queryKey: [key, clientId] }),
         ),
       );
@@ -172,7 +172,7 @@ export function ImprovementTracker({
     handled.current = key;
     void (async () => {
       await Promise.all(
-        ["post-scores", "drafts", "draft", "approvals-board", "approvals-count", "publications"].map((name) =>
+        ["post-scores", "drafts", "draft", "approvals-board", "approvals-count", "publications", "calendar", "overview"].map((name) =>
           queryClient.invalidateQueries({ queryKey: [name, clientId] }),
         ),
       );

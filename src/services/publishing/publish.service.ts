@@ -1,9 +1,11 @@
+import { formatInTimeZone } from "date-fns-tz";
 import { connectDatabase } from "@/lib/database/connection";
 import { UserError } from "@/lib/errors";
+import { notImproving, notPublishing, postPlatforms } from "@/lib/content/post-state";
 import { composePostText, hashPostText } from "@/lib/content/post-text";
 import { decryptSecret } from "@/lib/security/encryption";
 import { publishToNetwork } from "@/lib/publishing/adapters";
-import { nextPostingSlot } from "@/lib/publishing/slots";
+import { publishTimeOn } from "@/lib/publishing/slots";
 import { PublishRejectedError, PublishUnclearError } from "@/lib/publishing/types";
 import { logger } from "@/lib/logging/logger";
 import { Client } from "@/models/Client";
@@ -16,67 +18,123 @@ import { writeAuditLog } from "@/services/audit/audit.service";
 
 const LATE_MS = 6 * 60 * 60 * 1000;
 const STUCK_MS = 10 * 60 * 1000;
+const PUBLISHABLE = ["approved", "published", "manually_published"];
+export const PAST_DATE_MESSAGE = "This post's date has passed. Move it to a new date to publish it.";
+
+/** Derives the post's publishing state from its per-platform publications. */
+export async function syncPublishingState(draftId: unknown): Promise<void> {
+  const publications = await Publication.find({ draftId }).lean();
+  if (!publications.length) return;
+  const draft = await ContentDraft.findById(draftId).select("status topicId clientId publishedAt").lean();
+  if (!draft) return;
+  const published = publications.filter((item) => item.status === "published");
+  const failed = publications.filter((item) => item.status === "failed" || item.status === "needs_attention");
+  const waiting = publications.some((item) => item.status === "scheduled" || item.status === "publishing");
+  const error = failed.map((item) => `${item.platform === "linkedin" ? "LinkedIn" : "Facebook"}: ${item.error || "Publishing failed"}`).join(" | ");
+
+  const set: Record<string, unknown> = {};
+  if (published.length) {
+    const allManual = published.every((item) => item.method === "manual");
+    set.status = allManual ? "manually_published" : "published";
+    set.publishingStatus = "published";
+    set.publishedAt = draft.publishedAt ?? published[0].publishedAt ?? new Date();
+    set.publishedPlatform = published.map((item) => item.platform).join(",");
+    await Topic.updateOne(
+      { _id: draft.topicId, clientId: draft.clientId },
+      { $set: { status: "published", lastPublishedAt: set.publishedAt } },
+    );
+  } else {
+    set.publishingStatus = failed.length ? "failed" : waiting ? "scheduled" : "cancelled";
+  }
+  if (error) set.error = error;
+  await ContentDraft.updateOne(
+    { _id: draftId },
+    { $set: set, ...(error ? {} : { $unset: { error: "" } }) },
+  );
+}
 
 export async function scheduleApprovedDraft(draftId: string, clientId: string): Promise<void> {
   await connectDatabase();
   const draft = await ContentDraft.findOne({ _id: draftId, clientId });
-  if (!draft || draft.status !== "approved" || !draft.approvedContentHash) return;
-  const existing = await Publication.findOne({ draftId: draft._id });
-  if (existing && existing.status !== "cancelled") return;
+  if (!draft || !PUBLISHABLE.includes(draft.status) || !draft.approvedContentHash) return;
 
-  const [client, account] = await Promise.all([
+  const platforms = postPlatforms(draft);
+  const [client, accounts, existing] = await Promise.all([
     Client.findById(clientId),
-    SocialAccount.findOne({ clientId, platform: draft.platform }),
+    SocialAccount.find({ clientId, platform: { $in: platforms } }).select("platform").lean(),
+    Publication.find({ draftId: draft._id }).lean(),
   ]);
-  if (!client || !account) return;
-
-  const taken = (
-    await Publication.find({
-      clientId,
-      platform: draft.platform,
-      status: { $in: ["scheduled", "publishing"] },
-    })
-      .select("scheduledFor")
-      .lean()
-  ).map((item) => item.scheduledFor);
-
-  const slot = nextPostingSlot(client.postingSlots ?? [], draft.platform, client.timezone, taken);
-  if (!slot) return;
-
-  if (existing) {
-    existing.status = "scheduled";
-    existing.scheduledFor = slot;
-    existing.method = "api";
-    existing.contentHash = draft.approvedContentHash;
-    existing.error = undefined;
-    existing.claimedAt = undefined;
-    existing.externalPostId = undefined;
-    existing.externalUrl = undefined;
-    existing.publishedAt = undefined;
-    await existing.save();
+  if (!client) return;
+  const timezone = client.timezone || "Europe/London";
+  const date: string = draft.scheduledDate || formatInTimeZone(new Date(), timezone, "yyyy-MM-dd");
+  if (date < formatInTimeZone(new Date(), timezone, "yyyy-MM-dd")) {
+    if (draft.status === "approved") {
+      await ContentDraft.updateOne(
+        { _id: draft._id, status: "approved" },
+        { $set: { error: PAST_DATE_MESSAGE }, $unset: { publishingStatus: "" } },
+      );
+    }
     return;
   }
 
-  await Publication.create({
-    clientId,
-    draftId: draft._id,
-    platform: draft.platform,
-    scheduledFor: slot,
-    status: "scheduled",
-    method: "api",
-    contentHash: draft.approvedContentHash,
+  for (const platform of platforms) {
+    if (!accounts.some((account) => account.platform === platform)) continue;
+    const current = existing.find((item) => item.platform === platform);
+    if (current && current.status !== "cancelled") continue;
+    const slot = publishTimeOn(date, client.postingSlots ?? [], platform, timezone);
+    if (!slot) continue;
+    const fields = { status: "scheduled", scheduledFor: slot, method: "api", contentHash: draft.approvedContentHash };
+    try {
+      if (current) {
+        await Publication.updateOne(
+          { _id: current._id, status: "cancelled" },
+          { $set: fields, $unset: { error: "", claimedAt: "", externalPostId: "", externalUrl: "", publishedAt: "" } },
+        );
+      } else {
+        await Publication.create({ clientId, draftId: draft._id, platform, ...fields });
+      }
+    } catch (error) {
+      if ((error as { code?: number }).code !== 11000) throw error;
+    }
+  }
+
+  // The post may have been deleted or edited while these were being created.
+  const still = await ContentDraft.exists({
+    _id: draft._id,
+    status: { $in: PUBLISHABLE },
+    approvedContentHash: draft.approvedContentHash,
   });
+  if (!still) {
+    await Publication.updateMany(
+      { draftId: draft._id, status: "scheduled", contentHash: draft.approvedContentHash },
+      { $set: { status: "cancelled" } },
+    );
+    return;
+  }
+  await ContentDraft.updateOne({ _id: draft._id, error: PAST_DATE_MESSAGE }, { $unset: { error: "" } });
+  await syncPublishingState(draft._id);
 }
 
 export async function cancelPublicationForDraft(draftId: string): Promise<void> {
-  await Publication.updateOne(
+  const result = await Publication.updateMany(
     { draftId, status: { $in: ["scheduled", "failed", "needs_attention"] } },
     { $set: { status: "cancelled" } },
   );
+  if (result.modifiedCount) {
+    await ContentDraft.updateOne(
+      { _id: draftId, publishingStatus: { $ne: "published" } },
+      { $set: { publishingStatus: "cancelled" } },
+    );
+  }
 }
 
-async function flag(publicationId: unknown, status: "failed" | "needs_attention", error: string) {
-  await Publication.updateOne({ _id: publicationId }, { $set: { status, error } });
+async function flag(publication: { _id: unknown; draftId: unknown }, status: "failed" | "needs_attention", error: string) {
+  await Publication.updateOne({ _id: publication._id }, { $set: { status, error } });
+  await syncPublishingState(publication.draftId);
+}
+
+async function release(publicationId: unknown) {
+  await Publication.updateOne({ _id: publicationId, status: "publishing" }, { $set: { status: "scheduled" }, $unset: { claimedAt: "" } });
 }
 
 /** Posts one due publication. Never retries an unclear result. */
@@ -91,86 +149,106 @@ export async function publishDuePublication(publicationId: string): Promise<void
 
   const settings = await getSettings();
   const client = await Client.findById(claimed.clientId);
-  const draft = await ContentDraft.findOne({ _id: claimed.draftId, clientId: claimed.clientId });
   const account = await SocialAccount.findOne({ clientId: claimed.clientId, platform: claimed.platform });
 
   const automation = settings.automation as { enabled?: boolean } | undefined;
   if (settings.publishingPaused || client?.publishingPaused || automation?.enabled === false) {
-    claimed.status = "scheduled";
-    claimed.claimedAt = undefined;
-    await claimed.save();
+    await release(claimed._id);
     return;
   }
 
-  const text = draft ? composePostText(draft) : "";
-  const hash = text ? hashPostText(text) : "";
-  const blocked =
-    !client?.active ||
-    !draft ||
-    draft.status !== "approved" ||
-    !draft.approvedContentHash ||
-    draft.approvedContentHash !== claimed.contentHash ||
-    hash !== claimed.contentHash ||
-    !account;
+  // Claiming the post itself keeps deletion, edits and moves out while it is being sent.
+  const lockUntil = new Date(Date.now() + STUCK_MS);
+  const draft = await ContentDraft.findOneAndUpdate(
+    {
+      _id: claimed.draftId,
+      clientId: claimed.clientId,
+      deletedAt: null,
+      status: { $in: PUBLISHABLE },
+      approvedContentHash: claimed.contentHash,
+      ...notPublishing(),
+      ...notImproving(),
+    },
+    { $set: { publishLockUntil: lockUntil } },
+    { returnDocument: "after", timestamps: false },
+  );
 
-  if (blocked || !draft || !account) {
-    await flag(
-      claimed._id,
-      "needs_attention",
-      "The draft, client or connected account changed after it was scheduled",
-    );
-    return;
-  }
-
-  if (Date.now() - claimed.scheduledFor.getTime() > LATE_MS) {
-    await flag(claimed._id, "needs_attention", "This post is more than six hours late and was not sent");
+  if (!draft) {
+    const current = await ContentDraft.findOne({ _id: claimed.draftId, clientId: claimed.clientId }).lean();
+    if (!current) {
+      await Publication.updateOne(
+        { _id: claimed._id },
+        { $set: { status: "cancelled", error: "The post was deleted" } },
+      );
+      return;
+    }
+    if (PUBLISHABLE.includes(current.status) && current.approvedContentHash === claimed.contentHash) {
+      await release(claimed._id);
+      return;
+    }
+    await flag(claimed, "needs_attention", "The draft, client or connected account changed after it was scheduled");
     return;
   }
 
   try {
-    const result = await publishToNetwork({
-      platform: claimed.platform,
-      pageId: account.pageId,
-      accessToken: decryptSecret(account.encryptedAccessToken),
-      text,
-    });
-    claimed.status = "published";
-    claimed.externalPostId = result.externalPostId;
-    claimed.externalUrl = result.externalUrl;
-    claimed.publishedAt = new Date();
-    claimed.error = undefined;
-    await claimed.save();
-    draft.status = "published";
-    draft.publishedAt = claimed.publishedAt;
-    draft.publishedPlatform = draft.platform;
-    await draft.save();
-    await Topic.updateOne({ _id: draft.topicId, clientId: claimed.clientId }, { $set: { status: "published", lastPublishedAt: new Date() } });
-    const { recordLiveEvent } = await import("@/lib/live/events");
-    await recordLiveEvent({
-      clientId: String(draft.clientId),
-      workflowRunId: draft.workflowRunId ? String(draft.workflowRunId) : undefined,
-      from: "telegram",
-      to: "publishing",
-      platform: draft.platform,
-      topic: draft.title ?? undefined,
-      status: "completed",
-      summary: `Published approved post to ${draft.platform}: ${draft.title || "Post"}`,
-    });
-    await writeAuditLog({
-      actorType: "system",
-      action: "publish",
-      resourceType: "publication",
-      resourceId: String(claimed._id),
-      details: { platform: claimed.platform, externalPostId: result.externalPostId },
-    });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Publishing failed";
-    logger.error({ err: error, publicationId }, "Publish attempt finished without a confirmed post");
-    if (error instanceof PublishRejectedError) {
-      await flag(claimed._id, "failed", message);
+    const text = composePostText(draft);
+    if (!client?.active || !account || hashPostText(text) !== claimed.contentHash) {
+      await flag(claimed, "needs_attention", "The draft, client or connected account changed after it was scheduled");
       return;
     }
-    await flag(claimed._id, "needs_attention", error instanceof PublishUnclearError ? message : `Unclear result: ${message}`);
+    if (Date.now() - claimed.scheduledFor.getTime() > LATE_MS) {
+      await flag(claimed, "needs_attention", "This post is more than six hours late and was not sent");
+      return;
+    }
+
+    try {
+      const result = await publishToNetwork({
+        platform: claimed.platform,
+        pageId: account.pageId,
+        accessToken: decryptSecret(account.encryptedAccessToken),
+        text,
+      });
+      claimed.status = "published";
+      claimed.externalPostId = result.externalPostId;
+      claimed.externalUrl = result.externalUrl;
+      claimed.publishedAt = new Date();
+      claimed.error = undefined;
+      await claimed.save();
+      await syncPublishingState(draft._id);
+      const { recordLiveEvent } = await import("@/lib/live/events");
+      await recordLiveEvent({
+        clientId: String(draft.clientId),
+        workflowRunId: draft.workflowRunId ? String(draft.workflowRunId) : undefined,
+        from: "telegram",
+        to: "publishing",
+        platform: claimed.platform,
+        topic: draft.title ?? undefined,
+        status: "completed",
+        summary: `Published approved post to ${claimed.platform}: ${draft.title || "Post"}`,
+      });
+      await writeAuditLog({
+        actorType: "system",
+        action: "publish",
+        resourceType: "publication",
+        resourceId: String(claimed._id),
+        details: { platform: claimed.platform, externalPostId: result.externalPostId },
+      });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Publishing failed";
+      logger.error({ err: error, publicationId }, "Publish attempt finished without a confirmed post");
+      if (claimed.status === "published") return;
+      if (error instanceof PublishRejectedError) {
+        await flag(claimed, "failed", message);
+        return;
+      }
+      await flag(claimed, "needs_attention", error instanceof PublishUnclearError ? message : `Unclear result: ${message}`);
+    }
+  } finally {
+    await ContentDraft.updateOne(
+      { _id: draft._id, publishLockUntil: lockUntil },
+      { $unset: { publishLockUntil: "" } },
+      { timestamps: false },
+    );
   }
 }
 
@@ -181,10 +259,12 @@ export async function findDuePublications(now = new Date()) {
 
 export async function sweepStuckPublications(now = new Date()) {
   await connectDatabase();
-  await Publication.updateMany(
-    { status: "publishing", claimedAt: { $lte: new Date(now.getTime() - STUCK_MS) } },
-    { $set: { status: "needs_attention", error: "Publishing stopped before the network confirmed the post" } },
-  );
+  const stuck = await Publication.find({ status: "publishing", claimedAt: { $lte: new Date(now.getTime() - STUCK_MS) } })
+    .select("_id draftId")
+    .lean();
+  for (const item of stuck) {
+    await flag(item, "needs_attention", "Publishing stopped before the network confirmed the post");
+  }
 }
 
 export async function reschedulePublication(input: { clientId: string; publicationId: string; scheduledFor: Date }) {
@@ -198,6 +278,15 @@ export async function reschedulePublication(input: { clientId: string; publicati
     status: "scheduled",
   });
   if (!publication) throw new UserError("Only a scheduled post can be moved", 404);
+  const [draft, client] = await Promise.all([
+    ContentDraft.findOne({ _id: publication.draftId, clientId: input.clientId }).select("scheduledDate").lean(),
+    Client.findById(input.clientId).select("timezone").lean(),
+  ]);
+  if (!draft) throw new UserError("Only a scheduled post can be moved", 404);
+  const day = formatInTimeZone(input.scheduledFor, client?.timezone || "Europe/London", "yyyy-MM-dd");
+  if (draft.scheduledDate && day !== draft.scheduledDate) {
+    throw new UserError(`Choose a time on ${draft.scheduledDate}, or move the post to another date in the calendar`);
+  }
   publication.scheduledFor = input.scheduledFor;
   await publication.save();
   return publication;
@@ -220,16 +309,13 @@ export async function resolvePublication(input: {
     publication.publishedAt = new Date();
     publication.method = publication.method ?? "api";
     await publication.save();
-    await ContentDraft.updateOne(
-      { _id: publication.draftId, clientId: input.clientId },
-      { $set: { status: "published", publishedAt: publication.publishedAt, publishedPlatform: publication.platform } },
-    );
   } else {
     publication.status = "cancelled";
     publication.error = "Marked as not posted. It will be scheduled again if the approved text is unchanged.";
     await publication.save();
     await scheduleApprovedDraft(String(publication.draftId), input.clientId);
   }
+  await syncPublishingState(publication.draftId);
   await writeAuditLog({
     actorId: input.administratorId,
     actorType: "user",

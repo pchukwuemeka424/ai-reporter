@@ -1,43 +1,43 @@
 import { z } from "zod";
 import { runTrackedAgent } from "@/agents/runtime";
-import { describeBrandVoice, EDITORIAL_GUIDE, lengthRule, PLATFORM_STYLE, PUBLICATION_RULES, spellingRule, TITLE_RULES } from "@/lib/content/editorial";
+import { describeBrandVoice, EDITORIAL_GUIDE, lengthRule, POST_STYLE, PUBLICATION_RULES, regionRule, spellingRule, TITLE_RULES } from "@/lib/content/editorial";
 import { humanise } from "@/lib/content/humanise";
 import { loadStyleMemory } from "@/lib/content/style-memory";
 import { SAFETY_SYSTEM_RULES, wrapUntrustedContent } from "@/lib/security/prompt";
-import type { ClientProfile, Platform } from "@/types";
+import type { ClientProfile } from "@/types";
 
 const copyEditorSchema = z.object({
   editedContent: z.string().trim().min(1),
-  editedTitle: z.string().trim().optional().default(""),
+  editedTitle: z.string().trim().nullish().transform((value) => value ?? ""),
 });
 
 export async function runCopyEditor(input: {
   clientId: string;
   workflowRunId: string;
-  platform: Platform;
   profile: ClientProfile;
   topicTitle: string;
   content: string;
   facts: string[];
   audience?: string;
+  allowedRegions?: string[];
   lockedHook?: string;
   lockedQuestion?: string;
   revisionInstructions?: string;
 }) {
   const { profile } = input;
-  const memory = await loadStyleMemory(input.clientId, input.platform);
+  const memory = await loadStyleMemory(input.clientId);
   const result = await runTrackedAgent({
     agentName: "copy-editor",
     role: "writing",
     clientId: input.clientId,
     workflowRunId: input.workflowRunId,
-    task: `Copy-edit ${input.platform} draft`,
-    system: `${SAFETY_SYSTEM_RULES} You are the copy editor. Edit the draft so it is ready for a professional publication, aiming for 8 or 9 out of 10 for writing quality.
-Read every sentence carefully. Fix grammar errors, incomplete sentences, awkward phrasing, unclear pronouns, jargon, repetition, and abrupt changes of subject. Remove passages aimed at a different audience. Improve weak openings and examples while keeping examples clearly hypothetical.
-Preserve the supported facts and the useful advice. Do not add facts, statistics, events, quotations, or personal experiences. Keep any supplied call to action. Keep one closing discussion question.
+    task: "Copy-edit post",
+    system: `${SAFETY_SYSTEM_RULES} You are the copy editor. Edit the draft so it is ready to publish, aiming for 8 or 9 out of 10 for writing quality.
+Fix grammar errors, incomplete sentences, awkward phrasing, unclear pronouns and repetition. Cut filler, stock phrases, hype and anything that strays from the central idea. Remove country-specific references outside the permitted scope.
+Preserve the argument, the technical substance and the structure. Do not add facts, statistics, events, quotations or personal experiences, and do not add a closing question the draft does not have. Keep any supplied call to action.
 Return the full edited post, without a title or hashtags in it. Also return a corrected title that keeps the meaning of the original title. ${TITLE_RULES}
 
-${PLATFORM_STYLE[input.platform]}
+${POST_STYLE}
 
 ${EDITORIAL_GUIDE}
 
@@ -49,6 +49,7 @@ ${PUBLICATION_RULES}`,
       `Technical depth: ${profile.technicalDepth}`,
       `Length: ${lengthRule(profile.postLength)}`,
       spellingRule(profile),
+      regionRule(input.allowedRegions),
       profile.callToAction ? `Call to action to retain: ${profile.callToAction}` : "",
       profile.bannedPhrases.length ? `Never use these phrases: ${profile.bannedPhrases.join("; ")}` : "",
       input.lockedHook ? `The editor chose this hook. Preserve it, correcting only clear grammar errors or claims that the supplied facts do not support: ${input.lockedHook}` : "",

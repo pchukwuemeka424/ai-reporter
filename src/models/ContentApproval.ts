@@ -4,12 +4,14 @@ const contentApprovalSchema = new Schema(
   {
     clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
     contentId: { type: Schema.Types.ObjectId, ref: "ContentDraft", required: true, index: true },
-    platform: { type: String, enum: ["facebook", "linkedin"], required: true },
+    platform: { type: String, enum: ["facebook", "linkedin"] },
+    platforms: { type: [String], default: undefined },
+    source: { type: String, enum: ["telegram", "dashboard"] },
     administratorId: { type: Schema.Types.ObjectId },
     telegramUserId: { type: String },
     decision: {
       type: String,
-      enum: ["approve", "edit", "regenerate", "reject", "view_sources"],
+      enum: ["approve", "edit", "regenerate", "reject", "view_sources", "delete"],
       required: true,
     },
     notes: { type: String },

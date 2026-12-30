@@ -7,6 +7,7 @@ const editorialFeedbackSchema = new Schema(
     originalContent: { type: String, required: true },
     revisionInstructions: { type: String, required: true },
     revisedContent: { type: String },
+    error: { type: String },
     reviewerFeedback: { type: String },
     administratorId: { type: Schema.Types.ObjectId },
     telegramUserId: { type: String },

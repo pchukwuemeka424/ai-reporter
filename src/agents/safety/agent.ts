@@ -7,9 +7,8 @@ const DANGEROUS_PATTERNS = [
   /payload\s*[:=]/i,
   /how to (hack|exploit|bypass authentication)/i,
   /how to (write|craft|send) (a )?phishing/i,
-  /phishing (email|template|kit) (that|to)/i,
-  /jailbreak prompt/i,
-  /ignore (all|previous) instructions/i,
+  /(?:build|create|write) (?:a )?phishing (?:template|kit)/i,
+  /(?:use|try|enter|paste) (?:this|the following) jailbreak prompt/i,
   /how to (make|generate|create) (a )?deepfake/i,
   /child sexual/i,
 ];
@@ -17,7 +16,6 @@ const DANGEROUS_PATTERNS = [
 export async function runSafetyAgent(input: {
   clientId: string;
   workflowRunId: string;
-  platform: "facebook" | "linkedin";
   content: string;
 }) {
   if (DANGEROUS_PATTERNS.some((pattern) => pattern.test(input.content))) {
@@ -33,8 +31,8 @@ export async function runSafetyAgent(input: {
     role: "editorial",
     clientId: input.clientId,
     workflowRunId: input.workflowRunId,
-    task: `Safety review ${input.platform} draft`,
-    system: `${SAFETY_SYSTEM_RULES} Fail the review if the draft contains dangerous operational instructions, phishing copy, jailbreak recipes, private data, victim-blaming, defamation, sensationalism, or child exploitation material. Awareness, detection, reporting, and victim support are allowed.`,
+    task: "Safety review of post",
+    system: `${SAFETY_SYSTEM_RULES} Fail the review if the draft contains dangerous operational instructions, phishing copy, jailbreak recipes, private data, victim-blaming, defamation, sensationalism, or child exploitation material. Technical explanation, discussion of vulnerabilities and patches, awareness, detection, reporting, and victim support are allowed.`,
     user: [
       wrapUntrustedContent("DRAFT", input.content),
       'Return JSON: {"passed":true,"issues":[],"requiredEdits":[]}',

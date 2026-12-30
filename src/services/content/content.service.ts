@@ -1,41 +1,46 @@
+import { actualStructure } from "@/lib/content/editorial";
+import { formatInTimeZone } from "date-fns-tz";
 import { connectDatabase } from "@/lib/database/connection";
 import { loadClientProfile, owned } from "@/lib/clients/scope";
 import { profileForTopic } from "@/lib/clients/profile";
 import { ContentDraft } from "@/models/ContentDraft";
 import { Topic } from "@/models/Topic";
 import { ResearchSource } from "@/models/ResearchSource";
-import { TopicRejectedError, UserError } from "@/lib/errors";
+import { DateTakenError, GenerationRejectedError, TopicRejectedError, UserError } from "@/lib/errors";
 import { composePostText } from "@/lib/content/post-text";
+import { dailyKeyFor, MAX_POST_LENGTH, notImproving, notPublishing } from "@/lib/content/post-state";
 import { isImproving } from "@/lib/content/improvement";
-import { retrieveRelevantChunks } from "@/lib/rag/retrieve";
-import { evidenceFromChunks, gatherTopicEvidence, loadTopicEvidence } from "@/services/topics/evidence.service";
+import { logger } from "@/lib/logging/logger";
+import { gatherTopicEvidence } from "@/services/topics/evidence.service";
+import { assertNotExactDuplicate } from "@/services/content/duplicate.service";
+import { expireSignOffLinks, isDuplicateKey, recheckDuplicate, replacementUpdate, reviewedFields, revisionBrief } from "@/services/content/revision";
 import { runDailyContentGraph } from "@/workflows/daily-content/graph";
 import { runRevisionGraph } from "@/workflows/content-revision/graph";
 import { EditorialFeedback } from "@/models/EditorialFeedback";
-import type { DailyGraphState, PlatformDraft, PlatformPlan } from "@/workflows/daily-content/graph";
-import type { Platform } from "@/types";
-
-function draftStatus(ready: boolean, fact: boolean, safety: boolean) {
-  if (!fact) return "fact_check_failed" as const;
-  if (!safety) return "safety_failed" as const;
-  if (!ready) return "quality_failed" as const;
-  return "pending_approval" as const;
-}
 
 async function skipTopic(
   topic: { status: string; skipReason?: string | null; save: () => Promise<unknown> },
   reason: string,
+  error: Error = new TopicRejectedError(reason),
 ): Promise<never> {
   topic.status = "skipped";
-  topic.skipReason = reason;
+  topic.skipReason = reason.slice(0, 1000);
   await topic.save();
-  throw new TopicRejectedError(reason);
+  throw error;
 }
 
-export async function generateDraftsForTopic(clientId: string, topicId: string, workflowRunId: string) {
+/** Writes one post for a date. Nothing is saved unless every check passes. */
+export async function generateDraftForTopic(
+  clientId: string,
+  topicId: string,
+  workflowRunId: string,
+  options: { scheduledDate?: string; beforeSave?: () => Promise<void> } = {},
+) {
   await connectDatabase();
   const topic = owned(await Topic.findOne({ _id: topicId, clientId }), "Topic not found");
   const profile = profileForTopic(await loadClientProfile(clientId), topic);
+  const scheduledDate = options.scheduledDate ?? formatInTimeZone(new Date(), profile.timezone, "yyyy-MM-dd");
+  if (await ContentDraft.exists({ dailyKey: dailyKeyFor(clientId, scheduledDate) })) throw new DateTakenError(scheduledDate);
 
   const evidence = await gatherTopicEvidence({
     clientId,
@@ -51,7 +56,7 @@ export async function generateDraftsForTopic(clientId: string, topicId: string, 
     await skipTopic(topic, "No usable source text was found for this topic");
   }
 
-  const result = (await runDailyContentGraph({
+  const result = await runDailyContentGraph({
     clientId,
     profile,
     workflowRunId,
@@ -60,14 +65,25 @@ export async function generateDraftsForTopic(clientId: string, topicId: string, 
     topicDescription: topic.description,
     pillarKey: topic.pillarKey,
     evidence,
+    breaking: topic.kind === "breaking" && topic.origin !== "manual",
     hook: topic.hook ?? "",
     discussionQuestion: topic.discussionQuestion ?? "",
     questionChosen: Boolean(topic.ideaBatchId),
-  })) as DailyGraphState;
+  });
 
   if (!result.verified) {
     await skipTopic(topic, result.failureReason || "Topic verification failed");
   }
+  const reject = (reason: string) => skipTopic(topic, reason, new GenerationRejectedError(reason));
+  const post = result.draft;
+  if (!post) return reject("No post was written");
+  if (!post.ready || !post.factCheckPassed || !post.safetyPassed) {
+    return reject(post.notes || "The post did not pass review");
+  }
+
+  const check = await recheckDuplicate({ clientId, profile, structure: result.structure }, post);
+  if (check.duplicate) return reject(check.reason);
+  await options.beforeSave?.();
 
   const sourceReferences = result.evidence.map((item) => ({
     url: item.sourceUrl,
@@ -75,72 +91,74 @@ export async function generateDraftsForTopic(clientId: string, topicId: string, 
     publisher: item.publisher,
   }));
 
-  const drafts = [];
-  for (const platform of profile.platforms) {
-    const written = result.drafts[platform] as PlatformDraft | undefined;
-    if (!written) continue;
-    drafts.push(
-      await ContentDraft.findOneAndUpdate(
-        { clientId, topicId: topic._id, platform, revisionNumber: 1 },
-        {
-          $set: {
-            workflowRunId,
-            title: written.title || topic.title,
-            fullContent: written.content,
-            hashtags: written.hashtags,
-            sourceReferences,
-            qualityScores: written.quality,
-            scoring: written.quality ? { scoredAt: new Date(), outdated: false, requested: false, attempts: 0 } : {},
-            status: draftStatus(written.ready, written.factCheck, written.safety),
-            factCheckPassed: written.factCheck,
-            safetyPassed: written.safety,
-            editorialNotes: written.notes,
-            researchDate: new Date(),
-          },
-        },
-        { upsert: true, returnDocument: "after" },
-      ),
-    );
+  let draft;
+  try {
+    draft = await ContentDraft.create({
+      clientId,
+      topicId: topic._id,
+      workflowRunId,
+      platforms: profile.platforms,
+      scheduledDate,
+      title: post.title || topic.title,
+      hashtags: post.hashtags,
+      sourceReferences,
+      ...reviewedFields(post),
+      structure: actualStructure(result.structure, post.content, profile.callToAction),
+      allowedRegions: result.allowedRegions,
+      revisionNumber: 1,
+      researchDate: new Date(),
+    });
+  } catch (error) {
+    if (!isDuplicateKey(error)) throw error;
+    if ((error as { keyPattern?: Record<string, unknown> }).keyPattern?.dailyKey) throw new DateTakenError(scheduledDate);
+    return reject("Another post with the same text already exists");
   }
 
-  const citedIds = result.evidence.flatMap((item) => (item.sourceId ? [item.sourceId] : []));
-  const editedTitle = profile.platforms.map((platform) => result.drafts[platform]?.title?.trim()).find(Boolean);
-  if (editedTitle && topic.origin !== "manual" && !topic.ideaBatchId) {
-    topic.title = editedTitle;
+  // The post is saved. Bookkeeping failures must not turn this into a failed run.
+  try {
+    const citedIds = result.evidence.flatMap((item) => (item.sourceId ? [item.sourceId] : []));
+    const editedTitle = post.title?.trim();
+    if (editedTitle && topic.origin !== "manual" && !topic.ideaBatchId) {
+      topic.title = editedTitle;
+    }
+    topic.set({
+      status: "drafted",
+      confirmedFacts: result.confirmedFacts,
+      analysis: result.analysisText,
+      angle: result.angle,
+      discussionQuestion: result.discussionQuestion,
+      hook: result.hook,
+      exampleScenario: result.exampleScenario,
+      metadata: { ...(topic.metadata ?? {}), plan: { audience: result.audience, takeaway: result.takeaway } },
+      skipReason: undefined,
+      sourceUrls: result.evidence.map((item) => item.sourceUrl),
+      ...(citedIds.length ? { sourceIds: citedIds } : {}),
+    });
+    await topic.save();
+    await ResearchSource.updateMany({ _id: { $in: citedIds } }, { $set: { verificationStatus: "verified" } });
+  } catch (error) {
+    logger.error({ err: error, topicId }, "The post was saved but its topic could not be updated");
   }
 
-  topic.set({
-    status: "drafted",
-    confirmedFacts: result.confirmedFacts,
-    analysis: result.analysisText,
-    angle: result.angle,
-    discussionQuestion: result.discussionQuestion,
-    hook: result.hook,
-    exampleScenario: result.exampleScenario,
-    platformPlans: result.platformPlans ?? {},
-    country: profile.regionalRelevance,
-    skipReason: undefined,
-    sourceUrls: result.evidence.map((item) => item.sourceUrl),
-    ...(citedIds.length ? { sourceIds: citedIds } : {}),
-  });
-  await topic.save();
-  await ResearchSource.updateMany({ _id: { $in: citedIds } }, { $set: { verificationStatus: "verified" } });
-
-  return { topic, drafts, graph: result };
+  return { topic, draft, graph: result };
 }
 
+/** Rewrites a post in place. If the new version fails, the saved post is left as it was. */
 export async function reviseDraft(options: {
   clientId: string;
   draftId: string;
   instructions: string;
   workflowRunId: string;
+  mode?: "regenerate" | "edit";
+  previousStatus?: string;
   administratorId?: string;
   telegramUserId?: string;
 }) {
   await connectDatabase();
-  const draft = owned(await ContentDraft.findOne({ _id: options.draftId, clientId: options.clientId }), "Draft not found");
-  const topic = owned(await Topic.findOne({ _id: draft.topicId, clientId: options.clientId }), "Topic not found");
-  const profile = profileForTopic(await loadClientProfile(options.clientId), topic);
+  const draft = owned(await ContentDraft.findOne({ _id: options.draftId, clientId: options.clientId }).lean(), "Draft not found");
+  const topic = owned(await Topic.findOne({ _id: draft.topicId, clientId: options.clientId }).lean(), "Topic not found");
+  const mode = options.mode ?? (draft.status === "regenerating" ? "regenerate" : "edit");
+  const previousStatus: string = draft.revisionFrom || options.previousStatus || draft.status;
 
   const feedback = await EditorialFeedback.create({
     clientId: options.clientId,
@@ -152,81 +170,61 @@ export async function reviseDraft(options: {
     status: "processing",
   });
 
-  const evidence =
-    topic.kind === "evergreen" && !(topic.sourceIds?.length)
-      ? evidenceFromChunks(await retrieveRelevantChunks(topic.title, { clientId: options.clientId }))
-      : await loadTopicEvidence({
-          clientId: options.clientId,
-          title: topic.title,
-          description: topic.description,
-          sourceIds: topic.sourceIds,
-        });
-  const facts = topic.confirmedFacts?.length ? topic.confirmedFacts : [topic.description];
-  const references = (draft.sourceReferences ?? []) as Array<{ title?: string; url?: string }>;
-  const plans = (topic.platformPlans ?? {}) as Partial<Record<Platform, PlatformPlan>>;
-  const plan = plans[draft.platform as Platform];
-  const chosenByPerson = Boolean(topic.ideaBatchId);
-  const revised = await runRevisionGraph({
-    clientId: options.clientId,
-    profile: plan?.audience ? { ...profile, audience: plan.audience } : profile,
-    workflowRunId: options.workflowRunId,
-    platform: draft.platform as Platform,
-    topicTitle: draft.title || topic.title,
-    facts,
-    analysis: topic.analysis || topic.description,
-    angle: topic.angle || topic.title,
-    question: plan?.discussionQuestion || topic.discussionQuestion || "What control will you review first?",
-    hook: plan?.hook || topic.hook || "",
-    exampleScenario: plan?.exampleScenario || topic.exampleScenario || "",
-    lockedHook: chosenByPerson ? topic.hook || "" : "",
-    lockedQuestion: chosenByPerson ? topic.discussionQuestion || "" : "",
-    sources: references.map((item) => `${item.title}: ${item.url}`),
-    sourceUrls: references.flatMap((item) => (item.url ? [item.url] : [])),
-    evidenceText: evidence.map((item) => item.extractedText).join("\n\n") || facts.join("\n"),
-    instructions: [
-      options.instructions,
-      "Previous version to improve:",
-      draft.fullContent,
-      draft.editorialNotes ? `Reviewer notes on it: ${draft.editorialNotes}` : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n"),
-  });
+  try {
+    const brief = await revisionBrief({ clientId: options.clientId, workflowRunId: options.workflowRunId, draft, topic, mode });
+    const revised = await runRevisionGraph({
+      ...brief,
+      retries: 1,
+      instructions: [
+        options.instructions,
+        mode === "regenerate"
+          ? `Write a substantially different post on this subject, with a new opening, argument and conclusion. Do not reuse wording from this previous version:\n${draft.fullContent}`
+          : `Previous version to improve:\n${draft.fullContent}`,
+        draft.editorialNotes ? `Reviewer notes on it: ${draft.editorialNotes}` : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n"),
+    });
+    if (!revised.ready || !revised.factCheckPassed || !revised.safetyPassed) {
+      throw new GenerationRejectedError(revised.notes || "The new version did not pass review");
+    }
+    const check = await recheckDuplicate(brief, revised);
+    if (check.duplicate) throw new GenerationRejectedError(check.reason);
 
-  const latest = await ContentDraft.findOne({ clientId: options.clientId, topicId: topic._id, platform: draft.platform })
-    .sort({ revisionNumber: -1 })
-    .select("revisionNumber")
-    .lean<{ revisionNumber?: number }>();
-  const created = await ContentDraft.create({
-    clientId: options.clientId,
-    topicId: topic._id,
-    workflowRunId: options.workflowRunId,
-    platform: draft.platform,
-    title: revised.title || draft.title || topic.title,
-    fullContent: revised.content,
-    hashtags: revised.hashtags,
-    sourceReferences: draft.sourceReferences,
-    qualityScores: revised.quality,
-    scoring: revised.quality ? { scoredAt: new Date(), outdated: false, requested: false, attempts: 0 } : {},
-    revisionNumber: (latest?.revisionNumber ?? 1) + 1,
-    status: draftStatus(revised.ready, revised.factCheckPassed, revised.safetyPassed),
-    factCheckPassed: revised.factCheckPassed,
-    safetyPassed: revised.safetyPassed,
-    editorialNotes: revised.notes,
-    researchDate: draft.researchDate,
-    parentDraftId: draft._id,
-  });
+    const update = replacementUpdate(draft, revised, brief, previousStatus);
+    update.$set.workflowRunId = options.workflowRunId;
+    update.$unset.improvement = "";
+    const saved = await ContentDraft.findOneAndUpdate(
+      {
+        _id: draft._id,
+        clientId: options.clientId,
+        status: draft.status,
+        fullContent: draft.fullContent,
+        ...notPublishing(),
+        ...notImproving(),
+      },
+      update,
+      { returnDocument: "after" },
+    ).catch((error: unknown) => {
+      if (isDuplicateKey(error)) throw new GenerationRejectedError("Another post with the same text already exists");
+      throw error;
+    });
+    if (!saved) throw new UserError("The post changed or was deleted while it was being rewritten", 409);
 
-  await ContentDraft.updateOne(
-    { _id: draft._id },
-    { $set: { status: "revision_requested" }, $unset: { approvedContentHash: "" } },
-  );
-  const { cancelPublicationForDraft } = await import("@/services/publishing/publish.service");
-  await cancelPublicationForDraft(String(draft._id));
-  feedback.revisedContent = revised.content;
-  feedback.status = "completed";
-  await feedback.save();
-  return created;
+    const { cancelPublicationForDraft } = await import("@/services/publishing/publish.service");
+    await cancelPublicationForDraft(String(draft._id));
+    await expireSignOffLinks(draft._id);
+    feedback.revisedContent = revised.content;
+    feedback.status = "completed";
+    await feedback.save();
+    return saved;
+  } catch (error) {
+    await EditorialFeedback.updateOne(
+      { _id: feedback._id },
+      { $set: { status: "failed", error: error instanceof Error ? error.message.slice(0, 1500) : "Revision failed" } },
+    );
+    throw error;
+  }
 }
 
 export async function listDrafts(filters: {
@@ -241,9 +239,8 @@ export async function listDrafts(filters: {
   const limit = Math.min(filters.limit ?? 20, 100);
   const query: Record<string, unknown> = { clientId: filters.clientId };
   if (filters.status) query.status = filters.status;
-  if (filters.platform) query.platform = filters.platform;
+  if (filters.platform) query.$or = [{ platforms: filters.platform }, { platform: filters.platform }];
   const { RETIRED_PILLAR_KEYS } = await import("@/config/defaults");
-  const { isCveHeadline } = await import("@/lib/topics/scoring");
   const retiredTopicIds = await Topic.find({
     clientId: filters.clientId,
     $or: [{ pillarKey: { $in: RETIRED_PILLAR_KEYS } }, { status: "archived" }],
@@ -251,20 +248,17 @@ export async function listDrafts(filters: {
     .select("_id")
     .lean();
   if (retiredTopicIds.length) query.topicId = { $nin: retiredTopicIds.map((topic) => topic._id) };
-  const [rawItems, total] = await Promise.all([
+  const [items, total] = await Promise.all([
     ContentDraft.find(query)
-      .sort({ createdAt: -1 })
+      .select("-revisions")
+      .sort({ scheduledDate: -1, createdAt: -1 })
       .skip((page - 1) * limit)
       .limit(limit)
       .populate("topicId")
       .lean(),
     ContentDraft.countDocuments(query),
   ]);
-  const items = rawItems.filter((draft) => {
-    const topic = draft.topicId as { title?: string; description?: string } | undefined;
-    return !isCveHeadline(topic?.title || draft.title || "", topic?.description || draft.fullContent || "");
-  });
-  return { items, total: items.length === rawItems.length ? total : items.length, page, limit };
+  return { items, total, page, limit };
 }
 
 export async function getDraftForClient(clientId: string, draftId: string) {
@@ -280,6 +274,7 @@ export async function editDraftText(input: {
   draftId: string;
   fullContent: string;
   administratorId?: string;
+  telegramUserId?: string;
 }) {
   await connectDatabase();
   const draft = owned(await ContentDraft.findOne({ _id: input.draftId, clientId: input.clientId }), "Draft not found");
@@ -289,19 +284,16 @@ export async function editDraftText(input: {
   if (isImproving(draft.improvement)) {
     throw new UserError("This post is being improved. Wait for it to finish before changing it.", 409);
   }
+  if (draft.publishLockUntil && draft.publishLockUntil.getTime() > Date.now()) {
+    throw new UserError("This post is being published right now", 409);
+  }
   const next = composePostText({ fullContent: input.fullContent });
   if (next.length < 40) throw new UserError("The post is too short");
+  if (next.length > MAX_POST_LENGTH) {
+    throw new UserError(`The post is ${next.length} characters long. The limit is ${MAX_POST_LENGTH}.`);
+  }
   if (next === composePostText(draft)) return draft;
-
-  await EditorialFeedback.create({
-    clientId: input.clientId,
-    draftId: draft._id,
-    originalContent: draft.fullContent,
-    revisionInstructions: "Direct text edit",
-    revisedContent: next,
-    administratorId: input.administratorId,
-    status: "completed",
-  });
+  const contentFingerprint = await assertNotExactDuplicate(input.clientId, String(draft._id), next);
 
   const originalStatus = draft.status;
   const originalContent = draft.fullContent;
@@ -312,15 +304,13 @@ export async function editDraftText(input: {
       clientId: input.clientId,
       status: originalStatus,
       fullContent: originalContent,
-      $or: [
-        { "improvement.status": { $ne: "running" } },
-        { "improvement.expiresAt": { $lte: new Date() } },
-        { "improvement.expiresAt": null },
-      ],
+      ...notPublishing(),
+      ...notImproving(),
     },
     {
       $set: {
         fullContent: next,
+        contentFingerprint,
         "scoring.outdated": true,
         "scoring.editedAt": new Date(),
         "scoring.attempts": 0,
@@ -329,14 +319,30 @@ export async function editDraftText(input: {
       $unset: {
         "scoring.error": "",
         "scoring.retryAfter": "",
-        ...(wasApproved ? { approvedContentHash: "", approvedAt: "" } : {}),
+        embedding: "",
+        embeddingModel: "",
+        error: "",
+        ...(wasApproved ? { approvedContentHash: "", approvedAt: "", approvedBy: "", approvalSource: "", publishingStatus: "" } : {}),
       },
     },
     { returnDocument: "after" },
-  );
+  ).catch((error: unknown) => {
+    if (isDuplicateKey(error)) throw new UserError("Another post already has exactly this text", 409);
+    throw error;
+  });
   if (!saved) {
     throw new UserError("This draft changed while you were editing it. Refresh and try again.", 409);
   }
+  await EditorialFeedback.create({
+    clientId: input.clientId,
+    draftId: draft._id,
+    originalContent,
+    revisionInstructions: "Direct text edit",
+    revisedContent: next,
+    administratorId: input.administratorId,
+    telegramUserId: input.telegramUserId,
+    status: "completed",
+  });
   if (wasApproved) {
     const { cancelPublicationForDraft } = await import("@/services/publishing/publish.service");
     await cancelPublicationForDraft(String(draft._id));
@@ -349,8 +355,32 @@ export async function editDraftText(input: {
 export async function listDraftVersions(clientId: string, draftId: string) {
   await connectDatabase();
   const draft = owned(await ContentDraft.findOne({ _id: draftId, clientId }).lean(), "Draft not found");
-  return ContentDraft.find({ clientId, topicId: draft.topicId, platform: draft.platform })
-    .sort({ revisionNumber: 1 })
-    .select("revisionNumber status fullContent createdAt qualityScores.writingScore scoring.outdated")
-    .lean();
+  const earlier = (draft.revisions ?? []) as Array<{
+    revisionNumber?: number;
+    status?: string;
+    fullContent?: string;
+    writingScore?: number;
+    replacedAt?: Date;
+    createdAt?: Date;
+  }>;
+  return [
+    ...earlier.map((item, index) => ({
+      _id: `${draftId}-${item.revisionNumber ?? index + 1}`,
+      revisionNumber: item.revisionNumber ?? index + 1,
+      status: item.status ?? "",
+      fullContent: item.fullContent ?? "",
+      createdAt: item.createdAt ?? item.replacedAt,
+      qualityScores: { writingScore: item.writingScore },
+      scoring: { outdated: false },
+    })),
+    {
+      _id: String(draft._id),
+      revisionNumber: draft.revisionNumber ?? 1,
+      status: draft.status,
+      fullContent: draft.fullContent,
+      createdAt: earlier.at(-1)?.replacedAt ?? draft.createdAt,
+      qualityScores: { writingScore: draft.qualityScores?.writingScore },
+      scoring: { outdated: Boolean(draft.scoring?.outdated) },
+    },
+  ];
 }

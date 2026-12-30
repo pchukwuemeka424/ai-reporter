@@ -24,7 +24,7 @@ beforeAll(async () => {
 afterAll(stopTestDatabase);
 afterEach(removeFakeLlm);
 
-const EDITED = GOOD_POST.replace("A cloned voice is now a business risk.", "Criminals can use a cloned voice to impersonate someone you trust.");
+const EDITED = GOOD_POST.replace("A cloned voice turns a familiar caller into a business risk.", "Criminals can use a cloned voice to impersonate someone you trust.");
 
 async function profileFor(name: string): Promise<ClientProfile> {
   const client = await createTestClient(name, { brandVoice: "professional-educational" });
@@ -60,7 +60,6 @@ function revise(profile: ClientProfile) {
     clientId: profile.clientId,
     profile,
     workflowRunId: String(new mongoose.Types.ObjectId()),
-    platform: "linkedin",
     topicTitle: "Verifying calls about payment changes",
     facts: ["Voice cloning is being used in payment fraud."],
     analysis: "Finance teams should verify payment changes.",
@@ -81,18 +80,16 @@ describe("copy editing and writing scores", () => {
     const prompts = installFakeLlm({ edit: () => EDITED });
     const result = await generate(profile);
 
-    for (const platform of ["facebook", "linkedin"] as const) {
-      expect(result.drafts[platform]?.content).toBe(EDITED);
-      expect(result.drafts[platform]?.ready).toBe(true);
-      expect(result.drafts[platform]?.quality?.writingScore).toBe(9);
-    }
-    expect(prompts.filter((prompt) => prompt.includes('"editedContent"'))).toHaveLength(2);
+    expect(result.draft?.content).toBe(EDITED);
+    expect(result.draft?.ready).toBe(true);
+    expect(result.draft?.quality?.writingScore).toBe(9);
+    expect(prompts.filter((prompt) => prompt.includes('"editedContent"'))).toHaveLength(1);
     const reviews = prompts.filter((prompt) => prompt.includes("Score the draft from 0 to 100"));
-    expect(reviews).toHaveLength(2);
+    expect(reviews).toHaveLength(1);
     for (const review of reviews) {
       expect(review).toContain(EDITED);
       expect(review).toContain("Verifying calls about payment changes");
-      expect(review).toContain("Professional and educational");
+      expect(review).toContain("experienced technology and cybersecurity consultant");
     }
   });
 
@@ -100,10 +97,9 @@ describe("copy editing and writing scores", () => {
     const profile = await profileFor("Low score");
     const prompts = installFakeLlm({ writingScore: () => 7 });
     const result = await generate(profile);
-    expect(result.drafts.linkedin?.ready).toBe(false);
-    expect(result.drafts.facebook?.ready).toBe(false);
+    expect(result.draft?.ready).toBe(false);
     expect(result.revisionAttempt).toBeGreaterThan(0);
-    expect(prompts.filter((prompt) => prompt.includes('"editedContent"')).length).toBeGreaterThan(2);
+    expect(prompts.filter((prompt) => prompt.includes('"editedContent"')).length).toBe(3);
   });
 
   it("holds back posts with grammar errors even when the model gives a high score", async () => {
@@ -137,7 +133,7 @@ describe("copy editing and writing scores", () => {
       const draft = await ContentDraft.create({
         clientId: owner.clientId,
         topicId: new mongoose.Types.ObjectId(),
-        platform: "linkedin",
+        editorialVersion: 2,
         fullContent: text,
         status: "approved",
       });
@@ -150,7 +146,15 @@ describe("copy editing and writing scores", () => {
         status: "completed",
       });
     }
-    const memory = await loadStyleMemory(profile.clientId, "linkedin");
+    await ContentDraft.create({
+      clientId: profile.clientId,
+      topicId: new mongoose.Types.ObjectId(),
+      scheduledDate: "2025-01-01",
+      fullContent: "Legacy reporter sample.",
+      status: "approved",
+    });
+    const memory = await loadStyleMemory(profile.clientId);
+    expect(memory).not.toContain("Legacy reporter sample.");
     expect(memory).toContain("Own approved writing sample.");
     expect(memory).toContain("Feedback for Memory");
     expect(memory).not.toContain("Another client's private writing sample.");

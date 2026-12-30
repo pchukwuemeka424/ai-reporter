@@ -70,3 +70,17 @@ export function getDeadLetterQueue(): Queue {
   });
   return cache.deadLetter;
 }
+
+/** Hands a claimed daily job to the worker. Manual requests run once; the person decides whether to retry. */
+export async function dispatchDailyJob(jobId: string, name: string): Promise<void> {
+  const queue = getDailyQueue();
+  const existing = await queue.getJob(jobId);
+  const state = existing ? await existing.getState() : null;
+  if (!existing || state === "failed" || state === "completed" || state === "unknown") {
+    if (existing) await existing.remove();
+    await queue.add(name, { jobId }, { jobId, attempts: 1 });
+  } else if (state === "active") {
+    // The previous attempt is still winding down. The database lease keeps this safe.
+    await queue.add(name, { jobId }, { jobId: `${jobId}-${Date.now()}`, attempts: 1, delay: 2000 });
+  }
+}

@@ -2,24 +2,23 @@ import { connectDatabase } from "@/lib/database/connection";
 import mongoose from "mongoose";
 import {
   canApproveClient,
-  createCallbackData,
   isKnownTelegramUser,
-  newNonce,
   parseCallbackData,
   signCallback,
   telegramApi,
 } from "@/lib/telegram/client";
-import { approvalSummary, draftContentHash, FAILED_DRAFT_STATUSES, platformName, syncTelegramDraft } from "@/lib/telegram/status";
+import { formatInTimeZone } from "date-fns-tz";
+import { approvalSummary, describeStatus, draftContentHash, FAILED_DRAFT_STATUSES, issueKeyboard, syncTelegramDraft } from "@/lib/telegram/status";
+import { isCalendarDate, MAX_POST_LENGTH, platformsLabel, shiftDate } from "@/lib/content/post-state";
 import { UserError } from "@/lib/errors";
 import { canApplyDecision } from "@/lib/approvals/validation";
 import { redact } from "@/lib/live/events";
 import type { DraftStatus } from "@/types";
 import { Client } from "@/models/Client";
 import { ContentDraft } from "@/models/ContentDraft";
-import { Topic } from "@/models/Topic";
 import { WorkflowRun } from "@/models/WorkflowRun";
 import { TelegramNonce } from "@/models/TelegramNonce";
-import { applyApprovalDecision, StaleTelegramDraftError, validateTelegramNonce } from "@/services/approvals/approval.service";
+import { applyApprovalDecision, deleteDraft, StaleTelegramDraftError, validateTelegramNonce } from "@/services/approvals/approval.service";
 import { logger } from "@/lib/logging/logger";
 import type { ApprovalDecision } from "@/types";
 
@@ -63,48 +62,6 @@ async function isAgency(userId: string) {
   return isAuthorisedTelegramUser(userId);
 }
 
-type ReviewAction = "approve" | "edit" | "regenerate" | "reject" | "view_sources";
-
-function keyboard(draftId: string, nonces: Record<string, string>) {
-  const button = (text: string, action: ReviewAction) => ({
-    text,
-    callback_data: createCallbackData(action, draftId, nonces[action]),
-  });
-  if (!nonces.approve) {
-    return {
-      inline_keyboard: [[button("REGENERATE", "regenerate"), button("REJECT", "reject")]],
-    };
-  }
-  return {
-    inline_keyboard: [
-      [button("APPROVE", "approve"), button("REJECT", "reject")],
-      [button("REGENERATE", "regenerate")],
-      [button("EDIT", "edit"), button("VIEW SOURCES", "view_sources")],
-    ],
-  };
-}
-
-async function issueNonces(draftId: string, userId: string, contentHash: string, failed: boolean) {
-  const actions: ReviewAction[] = failed
-    ? ["regenerate", "reject"]
-    : ["approve", "edit", "regenerate", "reject", "view_sources"];
-  const nonces: Record<string, string> = {};
-  const records = actions.map((action) => {
-    const nonce = newNonce();
-    nonces[action] = nonce;
-    return {
-      nonce,
-      draftId,
-      action,
-      telegramUserId: userId,
-      contentHash,
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-    };
-  });
-  await TelegramNonce.insertMany(records);
-  return nonces;
-}
-
 export async function sendDraftForApproval(
   draftId: string,
   chatId: string,
@@ -113,43 +70,47 @@ export async function sendDraftForApproval(
     onPartSent?: (part: number, messageId: number) => Promise<void>;
     beforeSend?: () => Promise<void>;
     allowFailed?: boolean;
+    /** Also show posts that were already decided, with the actions still available. */
+    allowAny?: boolean;
   },
 ) {
   await connectDatabase();
   const draft = await ContentDraft.findById(draftId).populate("topicId");
   if (!draft) throw new Error("Draft not found");
   const failed = Boolean(options?.allowFailed && FAILED_DRAFT_STATUSES.includes(draft.status));
-  if (draft.status !== "pending_approval" && !failed) {
+  if (draft.status !== "pending_approval" && !failed && !options?.allowAny) {
     throw new Error("Only verified drafts pending approval can be sent to Telegram");
   }
   const topic = draft.topicId as unknown as { title?: string; pillarKey?: string };
   const client = await Client.findById(draft.clientId).lean();
   const contentHash = draftContentHash(draft);
-  const nonces = await issueNonces(String(draft._id), chatId, contentHash, failed);
+  const rows = await issueKeyboard(draft, chatId);
   const sources = (draft.sourceReferences ?? [])
     .map((item: { title?: string; publisher?: string; url?: string }) => `• ${item.title} (${item.publisher}): ${item.url}`)
     .join("\n");
   const text = [
     `AI Risk Desk review`,
     `Client: ${client?.name ?? "Unknown"}`,
-    `Topic: ${topic?.title ?? "Untitled"}`,
-    `Pillar: ${topic?.pillarKey ?? "n/a"}`,
-    `Platform: ${draft.platform}`,
+    `Date: ${draft.scheduledDate ?? "n/a"}`,
+    `Status: ${describeStatus(draft)}`,
+    `Topic: ${draft.title || topic?.title || "Untitled"}`,
+    `Category: ${topic?.pillarKey ?? "n/a"}`,
+    `Platforms: ${platformsLabel(draft)}`,
     ...((draft.revisionNumber ?? 1) > 1 ? [`Version: ${draft.revisionNumber}`] : []),
     `Quality score: ${draft.qualityScores?.total ?? "n/a"}`,
     ...(typeof draft.qualityScores?.writingScore === "number"
       ? [`Writing score: ${draft.qualityScores.writingScore}/10`]
       : []),
-    `Research date: ${draft.researchDate?.toISOString() ?? ""}`,
+    ...(typeof draft.qualityScores?.depth === "number" ? [`Depth score: ${draft.qualityScores.depth}/100`] : []),
     `Editorial notes: ${draft.editorialNotes || "None"}`,
-    ...(failed
+    ...(draft.error ? [`Note: ${draft.error}`] : []),
+    ...(failed || FAILED_DRAFT_STATUSES.includes(draft.status)
       ? ["", `This version cannot be approved (${draft.status.replaceAll("_", " ")}). You can regenerate or reject it.`]
       : []),
     "",
     draft.fullContent,
     "",
-    `Hashtags: ${(draft.hashtags ?? []).join(" ")}`,
-    "",
+    ...(draft.hashtags?.length ? [`Hashtags: ${draft.hashtags.join(" ")}`, ""] : []),
     "Sources:",
     sources || "No sources attached",
   ].join("\n");
@@ -163,14 +124,14 @@ export async function sendDraftForApproval(
     result = await telegramApi<{ message_id: number }>("sendMessage", {
       chat_id: chatId,
       text: parts[index],
-      ...(last ? { reply_markup: keyboard(String(draft._id), nonces) } : {}),
+      ...(last && rows.length ? { reply_markup: { inline_keyboard: rows } } : {}),
     });
     if (last) {
       await ContentDraft.updateOne(
         { _id: draft._id },
         {
           $set: { telegramMessageId: result.message_id },
-          $push: { telegramMessages: { chatId, messageId: result.message_id, contentHash } },
+          $push: { telegramMessages: { $each: [{ chatId, messageId: result.message_id, contentHash }], $slice: -20 } },
         },
       );
       // The reviewer may act before the message details are saved.
@@ -190,8 +151,10 @@ async function sendHelp(chatId: string) {
     chatId,
     [
       "AI Risk Desk commands:",
-      "/start /today /pending /approve /edit /regenerate /reject /calendar /status /stop /run /help",
-      "Use APPROVE, REJECT, or REGENERATE on each draft. Facebook and LinkedIn approvals are independent.",
+      "/start /today /post /pending /approve /edit /regenerate /reject /delete /calendar /status /cancel /stop /run /help",
+      "One post is written per day and shared by LinkedIn and Facebook. One approval covers both.",
+      "Use the buttons on each post to approve, reject, edit, regenerate or delete it.",
+      "/today shows today's post. /post 2027-01-15 shows the post for that date. /calendar lists recent and upcoming posts.",
       "Use /pending to retrieve all drafts waiting for review, including older ones.",
       "Nothing is published without human approval of that exact text.",
     ].join("\n"),
@@ -297,7 +260,7 @@ async function sendPendingDrafts(userId: string, chatId: string, cursor?: string
       await sendDraftForApproval(String(draft._id), chatId, { allowFailed: failed });
     } catch (error) {
       logger.error({ err: error, draftId: String(draft._id) }, "Could not send pending draft to Telegram");
-      await safeNotify(chatId, `Could not send a ${platformName(draft.platform)} draft. Use /pending to try again.`);
+      await safeNotify(chatId, `Could not send the draft for ${draft.scheduledDate ?? "that date"}. Use /pending to try again.`);
     }
   }
   if (drafts.length > PENDING_PAGE_SIZE) {
@@ -349,7 +312,13 @@ async function handleCallback(callback: NonNullable<TelegramUpdate["callback_que
         await answer("This draft is unavailable");
         return;
       }
-      await answer(`This draft is ${draft.status.replaceAll("_", " ")}. Use /pending for drafts waiting for review.`);
+      await answer(`${draft.scheduledDate ?? "This draft"}: ${describeStatus(draft)}. Use /post ${draft.scheduledDate ?? ""} to open it.`);
+      return;
+    }
+
+    if (data.startsWith("keep:")) {
+      await answer("The post was kept");
+      await clearButtons(chatId, callback.message?.message_id);
       return;
     }
 
@@ -359,6 +328,13 @@ async function handleCallback(callback: NonNullable<TelegramUpdate["callback_que
       return;
     }
     const owned = await ContentDraft.findById(parsed.draftId);
+    if (!owned) {
+      const deleted = await ContentDraft.findOne({ _id: parsed.draftId, deletedAt: { $ne: null } }).select("clientId").lean();
+      if (deleted && (await canApproveClient(userId, deleted.clientId))) {
+        await answer("This post was deleted");
+        return;
+      }
+    }
     if (!owned || !(await canApproveClient(userId, owned.clientId))) {
       await answer("This draft belongs to another client");
       return;
@@ -386,6 +362,43 @@ async function handleCallback(callback: NonNullable<TelegramUpdate["callback_que
       for (const part of splitTelegramMessage(sources || "No sources stored for this draft.")) {
         await notifyAdministrator(chatId, part);
       }
+      return;
+    }
+
+    if (parsed.action === "edit_text" || parsed.action === "ask_delete") {
+      const nonce = await validateTelegramNonce({
+        draftId: parsed.draftId,
+        nonce: parsed.nonce,
+        action: parsed.action,
+        telegramUserId: userId,
+      });
+      if (nonce.contentHash && nonce.contentHash !== draftContentHash(owned)) throw new StaleTelegramDraftError();
+      if (parsed.action === "ask_delete") {
+        const rows = await issueKeyboard(owned, userId, [["delete"]], 10 * 60 * 1000);
+        rows.push([{ text: "KEEP POST", callback_data: `keep:${parsed.draftId}` }]);
+        await telegramApi("sendMessage", {
+          chat_id: chatId,
+          text: `Delete the post for ${owned.scheduledDate ?? "this date"}${owned.title ? ` ("${owned.title}")` : ""}? Scheduled publications will be cancelled and the date will be free again.`,
+          reply_markup: { inline_keyboard: rows },
+        });
+        return;
+      }
+      if (!["pending_approval", "approved", ...FAILED_DRAFT_STATUSES].includes(owned.status)) {
+        throw new UserError("This post can no longer be edited");
+      }
+      await rememberEdit(userId, `${parsed.draftId}|${draftContentHash(owned)}|text`);
+      await notifyAdministrator(
+        chatId,
+        `Send the complete new text as your next message (up to ${MAX_POST_LENGTH} characters). It replaces the current text${owned.status === "approved" ? " and needs approval again" : ""}. Send /cancel to stop. The current text follows so you can copy it.`,
+      );
+      await notifyAdministrator(chatId, owned.fullContent);
+      return;
+    }
+
+    if (parsed.action === "delete") {
+      await deleteDraft({ draftId: parsed.draftId, clientId: String(owned.clientId), telegramUserId: userId, nonce: parsed.nonce });
+      await clearButtons(chatId, callback.message?.message_id);
+      await safeNotify(chatId, `The post for ${owned.scheduledDate ?? "this date"} was deleted.`);
       return;
     }
 
@@ -420,12 +433,12 @@ async function handleCallback(callback: NonNullable<TelegramUpdate["callback_que
         telegramChatId: chatId,
         nonce: parsed.nonce,
       });
-      const name = platformName(decided.platform);
+      const name = platformsLabel(decided);
       let confirmation: string;
       if (parsed.action === "regenerate") {
         confirmation = await revisionQueuedText();
       } else if (parsed.action === "reject") {
-        confirmation = `${name} draft rejected. It will not be published.`;
+        confirmation = `${name} draft rejected. It will not be published. Use REGENERATE on the post if you want a new version.`;
       } else {
         try {
           confirmation = await approvalSummary(parsed.draftId);
@@ -479,13 +492,60 @@ async function handleCallback(callback: NonNullable<TelegramUpdate["callback_que
   }
 }
 
+async function clearButtons(chatId: string, messageId?: number) {
+  if (!messageId) return;
+  await telegramApi("editMessageReplyMarkup", { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } }).catch(
+    (error) => logger.warn({ err: error }, "Could not clear Telegram buttons"),
+  );
+}
+
+async function visibleClients(userId: string) {
+  return Client.find((await isAgency(userId)) ? {} : { approvers: userId }).select("name timezone").lean();
+}
+
+/** Shows the saved post for a date, or for today in each client's timezone. */
+async function sendPostsOn(userId: string, chatId: string, date?: string) {
+  const clients = await visibleClients(userId);
+  const keys = clients.map((client) => ({
+    clientId: client._id,
+    scheduledDate: date ?? formatInTimeZone(new Date(), client.timezone || "Europe/London", "yyyy-MM-dd"),
+  }));
+  const drafts = keys.length ? await ContentDraft.find({ $or: keys }).limit(10).select("_id").lean() : [];
+  if (!drafts.length) {
+    await notifyAdministrator(chatId, date ? `No post is saved for ${date}.` : "No post is saved for today.");
+    return;
+  }
+  for (const draft of drafts) await sendDraftForApproval(String(draft._id), chatId, { allowAny: true });
+}
+
+async function sendCalendar(userId: string, chatId: string) {
+  const clients = await visibleClients(userId);
+  const names = new Map(clients.map((client) => [String(client._id), client.name]));
+  const today = formatInTimeZone(new Date(), clients[0]?.timezone || "Europe/London", "yyyy-MM-dd");
+  const scope = { clientId: { $in: clients.map((client) => client._id) } };
+  const fields = "clientId title fullContent status scheduledDate approvalStatus approvalSource publishingStatus";
+  const [past, upcoming] = await Promise.all([
+    ContentDraft.find({ ...scope, scheduledDate: { $lt: today, $gte: shiftDate(today, -30) } }).sort({ scheduledDate: -1 }).limit(5).select(fields).lean(),
+    ContentDraft.find({ ...scope, scheduledDate: { $gte: today } }).sort({ scheduledDate: 1 }).limit(15).select(fields).lean(),
+  ]);
+  const lines = [...past.reverse(), ...upcoming].map((draft) => {
+    const title = (draft.title || draft.fullContent.split("\n")[0]).slice(0, 90);
+    const owner = clients.length > 1 ? ` [${names.get(String(draft.clientId))}]` : "";
+    return `${draft.scheduledDate} · ${describeStatus(draft)}${owner}\n${title}`;
+  });
+  await notifyAdministrator(
+    chatId,
+    lines.length ? `${lines.join("\n\n")}\n\nOpen a post with /post YYYY-MM-DD` : "No posts on the calendar yet.",
+  );
+}
+
 async function sendCurrentVersion(draftId: string, chatId: string) {
   await syncTelegramDraft(draftId);
   const draft = await ContentDraft.findById(draftId).lean();
   if (!draft) throw new UserError("Draft not found", 404);
   const failed = FAILED_DRAFT_STATUSES.includes(draft.status);
   if (draft.status !== "pending_approval" && !failed) {
-    await safeNotify(chatId, `This draft is ${draft.status.replaceAll("_", " ")}. Use /pending to review current drafts.`);
+    await safeNotify(chatId, `This draft is ${draft.status.replaceAll("_", " ")}. Use /post ${draft.scheduledDate ?? ""} to see the current version.`);
     return;
   }
   await safeNotify(chatId, "This draft changed after it was sent. Review the current version below.");
@@ -520,10 +580,32 @@ export async function handleTelegramUpdate(update: TelegramUpdate) {
   if ((await hasEdit(userId)) && !message.text.startsWith("/")) {
     const stored = await takeEdit(userId);
     if (!stored) return;
-    const [draftId, expectedContentHash] = stored.split("|");
+    const [draftId, expectedContentHash, mode] = stored.split("|");
     const draft = await ContentDraft.findById(draftId);
     if (!draft || !(await canApproveClient(userId, draft.clientId))) {
       await notifyAdministrator(chatId, "This draft belongs to another client.");
+      return;
+    }
+    if (mode === "text") {
+      if (expectedContentHash && expectedContentHash !== draftContentHash(draft)) {
+        await sendCurrentVersion(draftId, chatId);
+        return;
+      }
+      try {
+        const { editDraftText } = await import("@/services/content/content.service");
+        await editDraftText({ clientId: String(draft.clientId), draftId, fullContent: message.text.trim(), telegramUserId: userId });
+      } catch (error) {
+        if (error instanceof UserError && (error.status === 400 || /exactly this text/.test(error.message))) {
+          await rememberEdit(userId, stored);
+          await safeNotify(chatId, `${errorText(error, "The edit was refused")}. Send the corrected text, or /cancel.`.replace("..", "."));
+          return;
+        }
+        logger.error({ err: error }, "Telegram text edit failed");
+        await safeNotify(chatId, errorText(error, "The edit could not be saved. Try again."));
+        return;
+      }
+      await safeNotify(chatId, "Your edit was saved. Review it below.");
+      await sendDraftForApproval(draftId, chatId, { allowAny: true });
       return;
     }
     try {
@@ -577,24 +659,12 @@ export async function handleTelegramUpdate(update: TelegramUpdate) {
         }
       }
     } else if (command === "/today") {
-      const allowedClients = (await isAgency(userId))
-        ? undefined
-        : (await Client.find({ approvers: userId }).select("_id").lean()).map((item) => item._id);
-      const drafts = await ContentDraft.find({
-        ...(allowedClients ? { clientId: { $in: allowedClients } } : {}),
-        status: { $in: ["pending_approval", "approved"] },
-        createdAt: { $gte: new Date(Date.now() - 24 * 60 * 60 * 1000) },
-      }).limit(10);
-      if (drafts.length === 0) {
-        await notifyAdministrator(chatId, "No matching drafts.");
-      }
-      for (const draft of drafts) {
-        if (draft.status === "pending_approval") {
-          await sendDraftForApproval(String(draft._id), chatId);
-        } else {
-          await notifyAdministrator(chatId, `${draft.platform} ${draft.status}: ${draft.fullContent.slice(0, 300)}`);
-        }
-      }
+      await sendPostsOn(userId, chatId);
+    } else if (command === "/post") {
+      if (!isCalendarDate(args[0])) await notifyAdministrator(chatId, "Use /post YYYY-MM-DD to open the post for that date.");
+      else await sendPostsOn(userId, chatId, args[0]);
+    } else if (command === "/cancel") {
+      await notifyAdministrator(chatId, (await takeEdit(userId)) ? "Edit cancelled." : "There is no edit to cancel.");
     } else if (command === "/stop" || command === "/run") {
       if (!(await isAgency(userId))) {
         await notifyAdministrator(chatId, "Only an administrator can stop or run automation.");
@@ -614,23 +684,9 @@ export async function handleTelegramUpdate(update: TelegramUpdate) {
           : "No workflow runs yet.",
       );
     } else if (command === "/calendar") {
-      const topics = await Topic.find(
-        {
-          status: { $ne: "suggested" },
-          ...((await isAgency(userId))
-            ? {}
-            : { clientId: { $in: (await Client.find({ approvers: userId }).select("_id")).map((item) => item._id) } }),
-        },
-      )
-        .sort({ createdAt: -1 })
-        .limit(8);
-      await notifyAdministrator(
-        chatId,
-        topics.map((topic) => `${topic.researchDate.toISOString().slice(0, 10)} — ${topic.title}`).join("\n") ||
-          "No topics yet.",
-      );
-    } else if (["/approve", "/reject", "/regenerate", "/edit"].includes(command)) {
-      await notifyAdministrator(chatId, "Open /pending and use the inline buttons for a specific platform draft.");
+      await sendCalendar(userId, chatId);
+    } else if (["/approve", "/reject", "/regenerate", "/edit", "/delete"].includes(command)) {
+      await notifyAdministrator(chatId, "Open /today, /pending or /post YYYY-MM-DD and use the buttons on the post.");
     } else {
       await sendHelp(chatId);
     }

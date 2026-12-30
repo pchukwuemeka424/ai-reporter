@@ -211,7 +211,7 @@ function IntegrationsView() {
       {
         id: "telegram",
         name: "Telegram",
-        description: "Receive draft notifications and approve or request edits.",
+        description: "Review the daily post and approve, edit, regenerate or delete it.",
         kind: "communication",
         kindLabel: "Communication",
         connected: Boolean(credentials?.telegramConfigured),
@@ -223,7 +223,7 @@ function IntegrationsView() {
       {
         id: "linkedin",
         name: "LinkedIn Page",
-        description: "Company page for publishing approved reporter packages.",
+        description: "Company page for publishing the approved daily post.",
         kind: "publishing",
         kindLabel: "Publishing",
         connected: Boolean(linkedin),
@@ -235,7 +235,7 @@ function IntegrationsView() {
       {
         id: "facebook",
         name: "Facebook Page",
-        description: "Company page for publishing approved reporter packages.",
+        description: "Company page for publishing the approved daily post.",
         kind: "publishing",
         kindLabel: "Publishing",
         connected: Boolean(facebook),
@@ -338,7 +338,7 @@ function IntegrationsView() {
     void action.run("page", async () => {
       await apiSend(`/api/social/accounts?clientId=${clientId}`, "POST", { pendingId, pageId });
       await socialQuery.refetch();
-      return "Page connected. Approved drafts with a posting slot will be scheduled.";
+      return "Page connected. Approved posts will be scheduled for their date.";
     });
   }
 

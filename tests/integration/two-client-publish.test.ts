@@ -7,7 +7,7 @@ import { ResearchSource } from "@/models/ResearchSource";
 import { SocialAccount } from "@/models/SocialAccount";
 import { Topic } from "@/models/Topic";
 import { applyApprovalDecision } from "@/services/approvals/approval.service";
-import { generateDraftsForTopic, getDraftForClient, listDrafts } from "@/services/content/content.service";
+import { generateDraftForTopic, getDraftForClient, listDrafts } from "@/services/content/content.service";
 import { publishDuePublication } from "@/services/publishing/publish.service";
 import { ensureDefaults } from "@/services/settings/settings.service";
 import { startTestDatabase, stopTestDatabase } from "../helpers/database";
@@ -33,6 +33,7 @@ async function seedStory(name: string) {
     publisher: "Example",
     title: name,
     retrievedAt: new Date(),
+    publishedAt: new Date(),
     lastSeenAt: new Date(),
     extractedContent: `Verified details for ${name}. `.repeat(30),
     contentHash: name,
@@ -66,16 +67,16 @@ describe("two clients from research to mocked publish", () => {
       sourceIds: [betaSource._id],
     });
 
-    const alphaDrafts = await generateDraftsForTopic(String(alpha._id), String(alphaTopic._id), "0123456789abcdef01234567");
-    const betaDrafts = await generateDraftsForTopic(String(beta._id), String(betaTopic._id), "0123456789abcdef01234568");
-    expect(alphaDrafts.drafts[0]?.status).toBe("pending_approval");
-    expect(betaDrafts.drafts[0]?.status).toBe("pending_approval");
+    const alphaDrafts = await generateDraftForTopic(String(alpha._id), String(alphaTopic._id), "0123456789abcdef01234567");
+    const betaDrafts = await generateDraftForTopic(String(beta._id), String(betaTopic._id), "0123456789abcdef01234568");
+    expect(alphaDrafts.draft.status).toBe("pending_approval");
+    expect(betaDrafts.draft.status).toBe("pending_approval");
     expect((await listDrafts({ clientId: String(alpha._id) })).items).toHaveLength(1);
-    await expect(getDraftForClient(String(alpha._id), String(betaDrafts.drafts[0]!._id))).rejects.toThrow(/not found/i);
+    await expect(getDraftForClient(String(alpha._id), String(betaDrafts.draft._id))).rejects.toThrow(/not found/i);
 
     for (const [client, draft] of [
-      [alpha, alphaDrafts.drafts[0]!],
-      [beta, betaDrafts.drafts[0]!],
+      [alpha, alphaDrafts.draft],
+      [beta, betaDrafts.draft],
     ] as const) {
       await SocialAccount.create({
         clientId: client._id,
@@ -110,7 +111,7 @@ describe("two clients from research to mocked publish", () => {
     expect(await ContentDraft.countDocuments({ clientId: beta._id, status: "published" })).toBe(1);
     expect(await Publication.countDocuments({ clientId: alpha._id, status: "published" })).toBe(1);
     expect(await Publication.findOne({ clientId: alpha._id }).then((item) => String(item?.draftId))).toBe(
-      String(alphaDrafts.drafts[0]!._id),
+      String(alphaDrafts.draft._id),
     );
   });
 });

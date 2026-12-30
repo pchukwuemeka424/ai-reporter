@@ -10,7 +10,8 @@ import { isCostLimitError } from "@/lib/llm/budget-error";
 import { logger } from "@/lib/logging/logger";
 import { ContentDraft } from "@/models/ContentDraft";
 import { Topic } from "@/models/Topic";
-import type { Platform } from "@/types";
+import { postPlatforms } from "@/lib/content/post-state";
+import { regionsIn } from "@/lib/content/regions";
 
 const LOCK_MS = 10 * 60_000;
 const EDIT_DELAY_MS = 30_000;
@@ -106,14 +107,12 @@ export async function scoreDraft(clientId: string, draftId: string): Promise<Sco
     const topic = await Topic.findOne({ _id: draft.topicId, clientId: draft.clientId }).lean();
     const baseProfile = await loadClientProfile(clientId);
     const profile = topic ? profileForTopic(baseProfile, topic) : baseProfile;
-    const platform = draft.platform as Platform;
-    const plans = (topic?.platformPlans ?? {}) as Partial<Record<Platform, { audience?: string }>>;
+    const plan = (topic?.metadata?.plan ?? {}) as { audience?: string };
     const references = (draft.sourceReferences ?? []) as Array<{ title?: string; url?: string; publisher?: string }>;
 
-    const { notes, ...scores } = await runQualityAgent({
+    const { notes, ...review } = await runQualityAgent({
       clientId,
       workflowRunId: String(draft.workflowRunId ?? draft._id),
-      platform,
       content: draft.fullContent,
       factCheckPassed: Boolean(draft.factCheckPassed),
       safetyPassed: Boolean(draft.safetyPassed),
@@ -121,9 +120,13 @@ export async function scoreDraft(clientId: string, draftId: string): Promise<Sco
       sources: references.map((item) => `${item.publisher || item.title || ""}: ${item.title || item.url || ""}`),
       profile,
       title: draft.title || topic?.title,
-      audience: plans[platform]?.audience,
+      audience: plan.audience,
+      allowedRegions: draft.allowedRegions ?? regionsIn(profile.regionalRelevance),
       requireWritingScore: true,
     });
+    const scores: Partial<typeof review> = { ...review };
+    delete scores.editorialIssues;
+    delete scores.duplicate;
 
     const saved = await ContentDraft.updateOne(
       sameContent,
@@ -271,8 +274,8 @@ export interface ScoreListOptions {
 export async function listPostScores(options: ScoreListOptions) {
   await connectDatabase();
   const drafts = await ContentDraft.find({ clientId: options.clientId, ...contentFilter })
-    .sort({ createdAt: -1, _id: -1 })
-    .select("topicId platform title fullContent hashtags status revisionNumber qualityScores scoring improvement improvementFrom editorialNotes factCheckPassed safetyPassed createdAt")
+    .sort({ scheduledDate: -1, createdAt: -1, _id: -1 })
+    .select("topicId platform platforms scheduledDate approvalStatus approvalSource publishingStatus error title fullContent hashtags status revisionNumber qualityScores scoring improvement improvementFrom editorialNotes factCheckPassed safetyPassed createdAt")
     .lean();
   const topics = await Topic.find({
     clientId: options.clientId,
@@ -282,11 +285,6 @@ export async function listPostScores(options: ScoreListOptions) {
     .lean();
   const titles = new Map(topics.map((topic) => [String(topic._id), topic.title]));
   const now = Date.now();
-  const latestRevisions = new Map<string, number>();
-  for (const draft of drafts) {
-    const key = `${draft.topicId}:${draft.platform}`;
-    latestRevisions.set(key, Math.max(latestRevisions.get(key) ?? 0, draft.revisionNumber ?? 1));
-  }
 
   const all = drafts.map((draft) => {
     const score = draft.qualityScores?.writingScore;
@@ -298,7 +296,13 @@ export async function listPostScores(options: ScoreListOptions) {
     return {
       id: String(draft._id),
       title: draft.title || titles.get(String(draft.topicId)) || "Untitled post",
-      platform: draft.platform,
+      platform: draft.platform ?? postPlatforms(draft)[0],
+      platforms: postPlatforms(draft),
+      scheduledDate: draft.scheduledDate ?? null,
+      approvalStatus: draft.approvalStatus ?? null,
+      approvalSource: draft.approvalSource ?? null,
+      publishingStatus: draft.publishingStatus ?? null,
+      postError: draft.error ?? "",
       fullContent: draft.fullContent,
       hashtags: draft.hashtags ?? [],
       status: draft.status,
@@ -326,10 +330,7 @@ export async function listPostScores(options: ScoreListOptions) {
             ? "The improvement was interrupted. The original post was kept. Try again."
             : draft.improvement?.message ?? "",
         resultDraftId: draft.improvement?.resultDraftId ? String(draft.improvement.resultDraftId) : null,
-        canImprove:
-          canImprovePost(draft.status) &&
-          !isImproving(draft.improvement) &&
-          (draft.revisionNumber ?? 1) >= (latestRevisions.get(`${draft.topicId}:${draft.platform}`) ?? 1),
+        canImprove: canImprovePost(draft.status) && !isImproving(draft.improvement),
         postStatus: draft.status,
       } satisfies ImprovementState,
     };
@@ -351,7 +352,7 @@ export async function listPostScores(options: ScoreListOptions) {
 
   const search = options.search?.trim().toLowerCase();
   const filtered = all.filter((post) => {
-    if (options.platform && options.platform !== "all" && post.platform !== options.platform) return false;
+    if (options.platform && options.platform !== "all" && !(post.platforms as string[]).includes(options.platform)) return false;
     if (options.filter === "unscored" && post.current) return false;
     if (options.filter === "passed" && !post.passed) return false;
     if (options.filter === "needs_improvement" && (!post.current || post.passed)) return false;

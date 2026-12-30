@@ -1,5 +1,6 @@
 "use client";
 
+import { queuedMessage, type QueuedJob } from "@/components/dashboard/generate-post";
 import { fallbackPolling } from "@/components/dashboard/live-context";
 
 import { useMemo, useState } from "react";
@@ -177,11 +178,11 @@ export default function AgentsPage() {
 
   function runWorkflow() {
     void action.run("run", async () => {
-      await apiSend(withClientId("/api/jobs", clientId), "POST");
+      const job = await apiSend<QueuedJob>(withClientId("/api/jobs", clientId), "POST");
       await query.refetch();
       return query.data?.health.worker
-        ? "Workflow queued. Agent activity appears here as the run progresses."
-        : "Workflow queued. The worker is offline, so the run will start when the worker is available.";
+        ? queuedMessage(job)
+        : `Queued for ${job.date}. The worker is offline, so the run will start when the worker is available.`;
     });
   }
 

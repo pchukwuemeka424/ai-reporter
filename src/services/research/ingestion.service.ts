@@ -4,8 +4,8 @@ import { logger } from "@/lib/logging/logger";
 import { ingestConfiguredSources, type IntelligenceItem } from "@/lib/research/sources";
 import { IngestionRun } from "@/models/IngestionRun";
 import { ResearchSource } from "@/models/ResearchSource";
-import { RETIRED_SOURCE_KEYS } from "@/config/defaults";
-import { isCveHeadline, isDeskEvidence } from "@/lib/topics/scoring";
+import { POST_ONLY_SOURCE_KEYS, RETIRED_SOURCE_KEYS } from "@/config/defaults";
+import { isCveHeadline, isDeskEvidence, isPostEvidence } from "@/lib/topics/scoring";
 import type { SourceReliability } from "@/types";
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -61,13 +61,17 @@ export async function ensureDailyIngestion(workflowRunId?: string, options: { fo
   }
 }
 
-/** Stories stored by the shared pull, newest first. */
-export async function loadRecentIntelligence(lookbackDays = LOOKBACK_DAYS): Promise<IntelligenceItem[]> {
+/**
+ * Stories stored by the shared pull, newest first. The default "desk" scope is
+ * the newsletter's selection; "posts" is the broader one used for daily posts.
+ */
+export async function loadRecentIntelligence(lookbackDays = LOOKBACK_DAYS, scope: "desk" | "posts" = "desk"): Promise<IntelligenceItem[]> {
   await connectDatabase();
   const since = new Date(Date.now() - lookbackDays * DAY_MS);
   const sources = await ResearchSource.find({
     lastSeenAt: { $gte: since },
     extractedContent: { $exists: true, $ne: "" },
+    ...(scope === "desk" ? { sourceKey: { $nin: POST_ONLY_SOURCE_KEYS } } : {}),
   })
     .sort({ lastSeenAt: -1 })
     .limit(lookbackDays > LOOKBACK_DAYS ? 1500 : 400)
@@ -75,8 +79,11 @@ export async function loadRecentIntelligence(lookbackDays = LOOKBACK_DAYS): Prom
 
   return sources
     .filter((source) => !RETIRED_SOURCE_KEYS.includes(source.sourceKey ?? ""))
-    .filter((source) => !isCveHeadline(source.title, source.extractedContent ?? ""))
-    .filter((source) => isDeskEvidence(source.title, source.extractedContent ?? ""))
+    .filter((source) =>
+      scope === "posts"
+        ? isPostEvidence(source.title, source.extractedContent ?? "")
+        : !isCveHeadline(source.title, source.extractedContent ?? "") && isDeskEvidence(source.title, source.extractedContent ?? ""),
+    )
     .map((source) => ({
     title: source.title,
     url: source.url,

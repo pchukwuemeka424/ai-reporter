@@ -1,6 +1,10 @@
 import { z } from "zod";
 import {
+  CONSULTANT_PILLAR_KEYS,
+  CONSULTANT_ROLLOUT,
   CONTENT_PILLARS,
+  PRE_CONSULTANT_PILLAR_KEYS,
+  RESTORED_SOURCE_KEYS,
   DEFAULT_AGENT_MODELS,
   DEFAULT_ROLE_MODELS,
   LEGACY_PRODUCT_NAMES,
@@ -117,6 +121,17 @@ export async function ensureDefaults(): Promise<void> {
     await Client.updateMany({ pillarKeys: { $all: PRE_VIBE_PILLAR_KEYS } }, { $addToSet: { pillarKeys: VIBE_PILLAR_KEY } });
     await SystemSettings.updateOne({ key: "default" }, { $addToSet: { appliedRollouts: VIBE_PILLAR_KEY } });
   }
+  if (!(await SystemSettings.exists({ key: "default", appliedRollouts: CONSULTANT_ROLLOUT }))) {
+    await Client.updateMany(
+      { pillarKeys: { $all: PRE_CONSULTANT_PILLAR_KEYS } },
+      { $addToSet: { pillarKeys: { $each: CONSULTANT_PILLAR_KEYS } } },
+    );
+    await ResearchSourceRegistry.updateMany(
+      { key: { $in: RESTORED_SOURCE_KEYS } },
+      { $set: { enabled: true }, $unset: { lastError: 1 } },
+    );
+    await SystemSettings.updateOne({ key: "default" }, { $addToSet: { appliedRollouts: CONSULTANT_ROLLOUT } });
+  }
   const clients = await Client.find().select("name pillarKeys").lean();
   for (const client of clients) {
     const update: Record<string, unknown> = {};
@@ -136,6 +151,9 @@ export async function ensureDefaults(): Promise<void> {
     { pillarKey: { $in: RETIRED_PILLAR_KEYS }, status: { $nin: ["archived", "published"] } },
     { $set: { status: "archived", skipReason: "Retired CVE or pre-desk pillar" } },
   );
+
+  const { autoMigrateDailyPosts } = await import("@/services/content/daily-migration");
+  await autoMigrateDailyPosts();
 }
 
 export async function getSettings() {
@@ -248,7 +266,7 @@ export const settingsPatchSchema = z
     timezone: timezoneSchema,
     dailyHour: z.number().int().min(0).max(23),
     dailyMinute: z.number().int().min(0).max(59),
-    dailyTopicCount: z.number().int().min(1).max(5),
+    dailyTopicCount: z.number().int().min(1).max(5).transform(() => 1),
     topicRepeatDays: z.number().int().min(1).max(365),
     qualityMinimumScore: z.number().min(0).max(100),
     maxRevisionAttempts: z.number().int().min(1).max(6),

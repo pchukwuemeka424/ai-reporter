@@ -149,6 +149,7 @@ async function addStories() {
       title,
       retrievedAt: new Date(),
       lastSeenAt: new Date(),
+      publishedAt: new Date(),
       extractedContent: `${title}. AI security risk for businesses explained in detail. `.repeat(10),
       contentHash: title,
       reliability: "official",
@@ -209,9 +210,10 @@ describe("autonomous daily delivery", () => {
     expect(sent.messages).toHaveLength(0);
 
     const drafts = await ContentDraft.find({ clientId });
-    expect(drafts.length).toBeGreaterThan(0);
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].scheduledDate).toBe(DATE);
     const events = await LiveEventModel.find({ clientId }).lean();
-    expect(events.some((event) => event.from === "copy-editor" && event.to === "fact-checker" && event.platform)).toBe(true);
+    expect(events.some((event) => event.from === "copy-editor" && event.to === "fact-checker")).toBe(true);
     expect(events.some((event) => event.from === "copy-editor" && event.to === "safety-compliance")).toBe(true);
 
     await automationTick(new Date(`${DATE}T08:00:00Z`));
@@ -293,7 +295,7 @@ describe("autonomous daily delivery", () => {
     const draft = await ContentDraft.create({
       clientId,
       topicId: topic._id,
-      platform: "linkedin",
+      scheduledDate: DATE,
       fullContent: "An existing draft that must be preserved.",
       status: "pending_approval",
     });
@@ -347,7 +349,7 @@ describe("autonomous daily delivery", () => {
   it("keeps manual generation notifications unchanged", async () => {
     await addStories();
     installFakeLlm();
-    const queued = await enqueueDailyWorkflow({ clientId, triggeredBy: "manual", force: true });
+    const queued = await enqueueDailyWorkflow({ clientId, triggeredBy: "manual" });
     await runDailyWorkflow(String(queued.job._id));
     expect(sent.messages.length).toBeGreaterThan(0);
   });

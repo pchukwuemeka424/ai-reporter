@@ -1,13 +1,13 @@
-import { addDays } from "date-fns";
+import { format } from "date-fns";
+import { displayStatus, postPlatforms, shiftDate } from "@/lib/content/post-state";
 import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { HIDDEN_TOPIC_STATUSES, RETIRED_PILLAR_KEYS } from "@/config/defaults";
-import { isCveHeadline, isDeskEvidence } from "@/lib/topics/scoring";
+import { isPostEvidence } from "@/lib/topics/scoring";
 import { withClient } from "@/lib/api/guarded";
 import { jsonOk } from "@/lib/api/http";
 import { AgentRun } from "@/models/AgentRun";
 import { ContentDraft } from "@/models/ContentDraft";
 import { ContentPillar } from "@/models/ContentPillar";
-import { Publication } from "@/models/Publication";
 import { ResearchSource } from "@/models/ResearchSource";
 import { ScheduledJob } from "@/models/ScheduledJob";
 import { Topic } from "@/models/Topic";
@@ -16,8 +16,8 @@ import { WorkflowRun } from "@/models/WorkflowRun";
 const WORKFLOW_STEPS = [
   { key: "topic", label: "Desk Assignment" },
   { key: "research", label: "Research & Verification" },
-  { key: "risk", label: "Risk Analysis & Standards" },
-  { key: "content", label: "Professional & Natural Voice" },
+  { key: "risk", label: "Analysis & Strategy" },
+  { key: "content", label: "Writing & Editing" },
   { key: "review", label: "Fact-check & Safety Review" },
   { key: "telegram", label: "Telegram Delivery (Approval)" },
 ] as const;
@@ -26,9 +26,9 @@ const AGENT_GROUPS = [
   { key: "assignment", label: "Assignment Editor", names: ["assignment-editor"] },
   { key: "research", label: "Desk Research", names: ["desk-research"] },
   { key: "verification", label: "Verification Agent", names: ["research-verification"] },
-  { key: "risk", label: "Risk Analyst", names: ["risk-analysis"] },
+  { key: "risk", label: "Technology Analyst", names: ["risk-analysis"] },
   { key: "strategy", label: "Editorial Standards", names: ["editorial-standards"] },
-  { key: "writing", label: "Reporter Voices", names: ["professional-desk", "natural-voice", "copy-editor"] },
+  { key: "writing", label: "Consultant Writer", names: ["professional-desk", "copy-editor"] },
   { key: "factcheck", label: "Fact-check Agent", names: ["fact-checker"] },
   { key: "safety", label: "Safety Agent", names: ["safety-compliance"] },
   { key: "editorial", label: "Editorial Agent", names: ["editorial-quality"] },
@@ -84,8 +84,9 @@ export async function GET(request: Request) {
     const start = startOfZonedDay(now, timeZone);
     const monthStart = fromZonedTime(`${formatInTimeZone(now, timeZone, "yyyy-MM")}-01T00:00:00`, timeZone);
     const weekday = Number(formatInTimeZone(now, timeZone, "i"));
-    const weekStart = addDays(start, 1 - weekday);
-    const weekEnd = addDays(weekStart, 7);
+    const today = formatInTimeZone(now, timeZone, "yyyy-MM-dd");
+    const weekStart = shiftDate(today, 1 - weekday);
+    const weekEnd = shiftDate(weekStart, 7);
     const deskTopic = {
       clientId,
       status: { $nin: HIDDEN_TOPIC_STATUSES },
@@ -113,16 +114,16 @@ export async function GET(request: Request) {
       topicsInQueue,
       publishedMonth,
       failed,
-      todayTopic,
+      todayPost,
       pendingDrafts,
-      weekPublications,
+      weekPosts,
       latestIntel,
       recentAgents,
       monthDrafts,
       pillars,
     ] = await Promise.all([
       WorkflowRun.findOne({ clientId }).sort({ createdAt: -1 }).lean(),
-      ScheduledJob.findOne({ clientId }).sort({ createdAt: -1 }).lean(),
+      ScheduledJob.findOne({ clientId }).sort({ updatedAt: -1 }).lean(),
       Topic.countDocuments({ ...deskTopic, createdAt: { $gte: start } }),
       ResearchSource.countDocuments({ retrievedAt: { $gte: start } }),
       ContentDraft.countDocuments({ ...deskDraft, createdAt: { $gte: start } }),
@@ -133,43 +134,36 @@ export async function GET(request: Request) {
         status: { $in: ["approved", "manually_published", "published"] },
         updatedAt: { $gte: start },
       }),
-      Topic.countDocuments({ ...deskTopic, status: { $in: ["discovered", "selected", "researched"] } }),
+      ContentDraft.countDocuments({ ...deskDraft, scheduledDate: { $gt: today }, status: { $ne: "rejected" } }),
       ContentDraft.countDocuments({
         ...deskDraft,
         status: { $in: ["published", "manually_published"] },
         $or: [{ publishedAt: { $gte: monthStart } }, { publishedAt: { $exists: false }, updatedAt: { $gte: monthStart } }],
       }),
       WorkflowRun.countDocuments({ clientId, status: "failed" }),
-      Topic.findOne({
-        ...deskTopic,
-        createdAt: { $gte: start },
-        status: { $in: ["selected", "researched", "drafted"] },
-      })
-        .sort({ updatedAt: -1, createdAt: -1 })
-        .lean(),
+      ContentDraft.findOne({ ...deskDraft, scheduledDate: today }).lean(),
       ContentDraft.find({ ...deskDraft, status: "pending_approval" })
-        .sort({ createdAt: -1 })
+        .sort({ scheduledDate: 1 })
         .limit(4)
         .populate("topicId", "title")
         .lean(),
-      Publication.find({ clientId, scheduledFor: { $gte: weekStart, $lt: weekEnd } }).sort({ scheduledFor: 1 }).lean(),
+      ContentDraft.find({ ...deskDraft, scheduledDate: { $gte: weekStart, $lt: weekEnd } }).select("scheduledDate status approvalStatus publishingStatus").lean(),
       ResearchSource.find().sort({ retrievedAt: -1 }).limit(80).lean(),
       AgentRun.find({ clientId }).sort({ createdAt: -1 }).limit(40).lean(),
       ContentDraft.find({ ...deskDraft, createdAt: { $gte: monthStart } }).select("topicId").lean(),
       ContentPillar.find().lean(),
     ]);
 
-    const fallbackCandidate =
-      todayTopic ?? (await Topic.findOne(deskTopic).sort({ createdAt: -1 }).lean());
-    const fallbackTopic =
-      fallbackCandidate && !isCveHeadline(fallbackCandidate.title, fallbackCandidate.description || "")
-        ? fallbackCandidate
-        : null;
+    const featured =
+      todayPost ??
+      (await ContentDraft.findOne({ ...deskDraft, scheduledDate: { $gt: today } }).sort({ scheduledDate: 1 }).lean()) ??
+      (await ContentDraft.findOne(deskDraft).sort({ scheduledDate: -1 }).lean());
+    const fallbackTopic = featured ? await Topic.findOne({ _id: featured.topicId, clientId }).lean() : null;
     const pillar = fallbackTopic
       ? pillars.find((item) => item.key === fallbackTopic.pillarKey)
       : undefined;
     const deskIntel = latestIntel
-      .filter((item) => isDeskEvidence(item.title, item.extractedContent || ""))
+      .filter((item) => isPostEvidence(item.title, item.extractedContent || ""))
       .slice(0, 6);
 
     const topicIds = [...new Set(monthDrafts.map((draft) => String(draft.topicId)))];
@@ -189,18 +183,20 @@ export async function GET(request: Request) {
     }
 
     const calendar = Array.from({ length: 7 }, (_, index) => {
-      const day = addDays(weekStart, index);
-      const key = formatInTimeZone(day, timeZone, "yyyy-MM-dd");
-      const items = weekPublications.filter((item) => formatInTimeZone(item.scheduledFor, timeZone, "yyyy-MM-dd") === key);
+      const key = shiftDate(weekStart, index);
+      const day = new Date(`${key}T12:00:00`);
+      const post = weekPosts.find((item) => item.scheduledDate === key);
+      const status = post ? displayStatus(post) : null;
       return {
         date: key,
-        weekday: formatInTimeZone(day, timeZone, "EEE"),
-        day: formatInTimeZone(day, timeZone, "d"),
-        month: formatInTimeZone(day, timeZone, "MMM"),
-        isToday: key === formatInTimeZone(now, timeZone, "yyyy-MM-dd"),
-        published: items.some((item) => item.status === "published"),
-        scheduled: items.length > 0,
-        count: items.length,
+        weekday: format(day, "EEE"),
+        day: format(day, "d"),
+        month: format(day, "MMM"),
+        isToday: key === today,
+        published: status === "published",
+        scheduled: Boolean(post),
+        status,
+        count: post ? 1 : 0,
       };
     });
 
@@ -222,7 +218,7 @@ export async function GET(request: Request) {
           ? { status: pipelineStatus, currentStage: latestJob.status, error: latestJob.error }
           : undefined,
       latestJob: latestJob
-        ? { status: latestJob.status, error: latestJob.error, jobType: latestJob.jobType }
+        ? { status: latestJob.status, error: latestJob.error, jobType: latestJob.jobType, date: latestJob.executionDate }
         : null,
       topicsToday,
       researchCompleted: sourcesToday,
@@ -232,23 +228,32 @@ export async function GET(request: Request) {
       topicsInQueue,
       contentPublished: publishedMonth,
       failedWorkflows: failed,
-      todayTopic: fallbackTopic
+      todayTopic: featured
         ? {
-            id: String(fallbackTopic._id),
-            title: fallbackTopic.title,
-            description: fallbackTopic.description,
-            pillarKey: fallbackTopic.pillarKey,
-            pillarName: pillar?.name ?? fallbackTopic.pillarKey,
-            keywords: fallbackTopic.keywords ?? [],
-            isToday: Boolean(todayTopic),
+            id: String(featured._id),
+            title: featured.title || fallbackTopic?.title || "Untitled post",
+            description: featured.fullContent.slice(0, 400),
+            pillarKey: fallbackTopic?.pillarKey ?? "",
+            pillarName: pillar?.name ?? fallbackTopic?.pillarKey ?? "",
+            keywords: fallbackTopic?.keywords ?? [],
+            isToday: Boolean(todayPost),
+            status: featured.status,
+            scheduledDate: featured.scheduledDate,
+            platforms: postPlatforms(featured),
+            approvalStatus: featured.approvalStatus,
+            approvalSource: featured.approvalSource,
+            approvedAt: featured.approvedAt,
+            publishingStatus: featured.publishingStatus,
+            error: featured.error,
           }
         : null,
       pendingDrafts: pendingDrafts.map((draft) => {
         const topic = draft.topicId as { title?: string } | undefined;
         return {
           id: String(draft._id),
-          platform: draft.platform,
-          title: topic?.title || draft.title || draft.fullContent.slice(0, 80),
+          platforms: postPlatforms(draft),
+          scheduledDate: draft.scheduledDate,
+          title: draft.title || topic?.title || draft.fullContent.slice(0, 80),
           createdAt: draft.createdAt,
         };
       }),
@@ -281,7 +286,7 @@ export async function GET(request: Request) {
                 ? "Failed"
                 : "Not Started",
       pillarPerformance: pillars
-        .filter((item) => item.enabled)
+        .filter((item) => item.enabled || pillarCounts.has(item.key))
         .map((item) => {
           const count = pillarCounts.get(item.key) ?? 0;
           return {
@@ -290,7 +295,8 @@ export async function GET(request: Request) {
             count,
             percent: monthTotal > 0 ? Math.round((count / monthTotal) * 100) : 0,
           };
-        }),
+        })
+        .sort((a, b) => b.count - a.count),
       postsThisMonth: monthTotal,
       agentStatus: AGENT_GROUPS.map((group) => {
         const statuses = group.names.map((name) => latestByAgent.get(name)).filter(Boolean);

@@ -16,3 +16,19 @@ export class TopicRejectedError extends Error {
     this.name = "TopicRejectedError";
   }
 }
+
+/** A generated post failed validation, review or duplicate checks and was discarded. */
+export class GenerationRejectedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "GenerationRejectedError";
+  }
+}
+
+/** Another post already occupies the requested date. */
+export class DateTakenError extends UserError {
+  constructor(date: string) {
+    super(`A post already exists for ${date}`, 409);
+    this.name = "DateTakenError";
+  }
+}

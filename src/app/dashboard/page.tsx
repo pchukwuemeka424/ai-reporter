@@ -10,13 +10,10 @@ import {
   ArrowUpRight,
   CalendarBlank,
   ChartDonut,
-  Check,
   CheckCircle,
   ClipboardText,
-  FacebookLogo,
   GlobeHemisphereWest,
   LightbulbFilament,
-  LinkedinLogo,
   Newspaper,
   NotePencil,
   Play,
@@ -31,27 +28,30 @@ import { Button } from "@/components/ui/button";
 import { ErrorNote, SuccessNote, useAction } from "@/components/ui/feedback";
 import { useClient, withClientId } from "@/components/dashboard/client-context";
 import { cn } from "@/lib/utils";
+import { platformsLabel, type DisplayStatus } from "@/lib/content/post-state";
+import { queuedMessage, type QueuedJob } from "@/components/dashboard/generate-post";
+import { formatPostDate, PlatformMarks, PostError, PostMeta, STATUS_STYLES, type PostStateFields } from "@/components/dashboard/post-status";
 import { DashboardLiveAgents } from "@/components/dashboard/dashboard-live-agents";
 import { AgentIcon, agentInfo, agentMotion } from "@/components/dashboard/agent-catalog";
 
 interface Overview {
   latestWorkflow?: { status?: string; currentStage?: string; error?: string };
-  latestJob?: { status?: string; error?: string } | null;
+  latestJob?: { status?: string; error?: string; date?: string } | null;
   postsGenerated: number;
   pendingApprovals: number;
   approvedContent: number;
   topicsInQueue: number;
   contentPublished: number;
   failedWorkflows: number;
-  todayTopic: {
+  todayTopic: (PostStateFields & {
     id: string;
     title: string;
     description: string;
     pillarName: string;
     keywords: string[];
     isToday: boolean;
-  } | null;
-  pendingDrafts: Array<{ id: string; platform: "facebook" | "linkedin"; title: string; createdAt: string }>;
+  }) | null;
+  pendingDrafts: Array<{ id: string; platforms: string[]; scheduledDate?: string; title: string; createdAt: string }>;
   calendar: Array<{
     date: string;
     weekday: string;
@@ -60,6 +60,7 @@ interface Overview {
     isToday: boolean;
     published: boolean;
     scheduled: boolean;
+    status: DisplayStatus | null;
     count: number;
   }>;
   latestIntel: Array<{ title: string; publisher: string; url: string; retrievedAt: string; tag: string }>;
@@ -73,8 +74,8 @@ interface Overview {
 const METRICS = [
   { key: "postsGenerated", label: "Posts Generated", hint: "Today", icon: NotePencil, color: "#6366f1" },
   { key: "pendingApprovals", label: "Pending Approval", hint: "Awaiting your review", icon: ClipboardText, color: "#f59e0b" },
-  { key: "approvedContent", label: "Approved", hint: "Ready to copy", icon: CheckCircle, color: "#10b981" },
-  { key: "topicsInQueue", label: "Topics in Queue", hint: "Ready for research", icon: Stack, color: "#a855f7" },
+  { key: "approvedContent", label: "Approved", hint: "All time", icon: CheckCircle, color: "#10b981" },
+  { key: "topicsInQueue", label: "Upcoming Posts", hint: "On future dates", icon: Stack, color: "#a855f7" },
   { key: "contentPublished", label: "Content Published", hint: "This month", icon: GlobeHemisphereWest, color: "#06b6d4" },
 ] as const;
 
@@ -112,21 +113,6 @@ function SectionLink({ href, children = "View all" }: { href: string; children?:
     <Link href={href} className="inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-xs font-medium text-violet-600 transition-colors hover:bg-violet-500/10 dark:text-violet-300">
       {children}<ArrowUpRight className="size-3.5" />
     </Link>
-  );
-}
-
-function PlatformMark({ platform }: { platform: "facebook" | "linkedin" }) {
-  const Icon = platform === "linkedin" ? LinkedinLogo : FacebookLogo;
-  return (
-    <span
-      className={cn(
-        "inline-flex size-9 shrink-0 items-center justify-center rounded-xl text-white shadow-sm",
-        platform === "linkedin" ? "bg-[#0a66c2]" : "bg-[#1877f2]",
-      )}
-      aria-hidden="true"
-    >
-      <Icon className="size-5" weight="fill" />
-    </span>
   );
 }
 
@@ -180,14 +166,14 @@ export default function OverviewPage() {
       disabled={!clientId || action.pending !== null || pipelineBusy}
       onClick={() =>
         action.run("run", async () => {
-          await apiSend(withClientId("/api/jobs", clientId), "POST");
+          const job = await apiSend<QueuedJob>(withClientId("/api/jobs", clientId), "POST");
           const health = await fetch("/api/health/worker", { credentials: "include" }).then(
             (response) => response.json() as Promise<{ worker?: boolean }>,
           );
           await Promise.all([query.refetch(), workerQuery.refetch()]);
           return health.worker
-            ? "Run started. Drafts appear in Content Studio when it finishes."
-            : "Run queued. The worker is offline, so the run will start when the worker is available.";
+            ? queuedMessage(job)
+            : `Queued for ${formatPostDate(job.date)}. The worker is offline, so generation will start when the worker is available.`;
         })
       }
     >
@@ -200,6 +186,9 @@ export default function OverviewPage() {
     <div className="dash-root flex flex-col gap-5 pt-4">
       <ErrorNote error={query.error ?? action.error} />
       <SuccessNote message={action.message} />
+      {data?.latestJob && ["failed", "dead_letter"].includes(data.latestJob.status ?? "") && data.latestJob.error ? (
+        <PostError error={`No post was saved for ${formatPostDate(data.latestJob.date)}. ${data.latestJob.error.slice(0, 400)}`} />
+      ) : null}
 
       <h1 className="sr-only">Overview</h1>
 
@@ -246,7 +235,7 @@ export default function OverviewPage() {
             <div className="grid grid-cols-3 gap-2.5 @md/main:grid-cols-5 @4xl/main:grid-cols-9">
               {(data?.agentStatus ?? []).map((agent, index) => {
                 const id = AGENT_STATUS_IDS[agent.key] ?? agent.key;
-                const ids = agent.key === "writing" ? ["professional-desk", "natural-voice", "copy-editor"] : [id];
+                const ids = agent.key === "writing" ? ["professional-desk", "copy-editor"] : [id];
                 const status = resolveStatus(ids, agent.status);
                 const motion = agentMotion(status);
                 return (
@@ -298,7 +287,7 @@ export default function OverviewPage() {
       <section className="grid grid-cols-1 gap-4 @4xl/main:grid-cols-2">
         <div className="dash-card rounded-3xl border bg-card p-5">
           <div className="mb-4 flex items-center justify-between gap-2">
-            <SectionTitle icon={LightbulbFilament} color="#f59e0b">Today&apos;s Topic</SectionTitle>
+            <SectionTitle icon={LightbulbFilament} color="#f59e0b">{data?.todayTopic && !data.todayTopic.isToday ? "Latest Post" : "Today's Post"}</SectionTitle>
             {data?.todayTopic ? (
               <span className="rounded-full bg-amber-500/10 px-2.5 py-1 text-[11px] font-medium text-amber-700 dark:text-amber-300">
                 {data.todayTopic.pillarName}
@@ -317,19 +306,17 @@ export default function OverviewPage() {
               <div className="min-w-0">
                 <h3 className="text-base leading-snug font-semibold">{data.todayTopic.title}</h3>
                 <p className="mt-2 line-clamp-3 text-sm text-muted-foreground">{data.todayTopic.description}</p>
-                <div className="mt-3 flex flex-wrap gap-1.5">
-                  {(data.todayTopic.keywords.length > 0 ? data.todayTopic.keywords : [data.todayTopic.pillarName])
-                    .slice(0, 3)
-                    .map((tag) => (
-                      <span key={tag} className="rounded-full bg-violet-500/10 px-2.5 py-0.5 text-[11px] text-violet-700 dark:text-violet-300">
-                        {tag}
-                      </span>
-                    ))}
+                <div className="mt-3 space-y-2">
+                  <PostMeta post={data.todayTopic} />
+                  <PostError error={data.todayTopic.error} />
+                  <Button asChild size="sm" variant="outline" className="rounded-full">
+                    <Link href={`/dashboard/studio?post=${data.todayTopic.id}`}>Open post</Link>
+                  </Button>
                 </div>
               </div>
             </div>
           ) : (
-            <p className="text-sm text-muted-foreground">No assignment has been originated yet. Run the workflow to set today&apos;s desk issue.</p>
+            <p className="text-sm text-muted-foreground">No posts yet. Run the workflow to generate the first daily post.</p>
           )}
         </div>
 
@@ -341,18 +328,15 @@ export default function OverviewPage() {
           <ul className="space-y-2">
             {(data?.pendingDrafts ?? []).map((draft) => (
               <li key={draft.id} className="flex items-center gap-3 rounded-xl bg-muted/40 p-2.5 transition-colors hover:bg-muted/80">
-                <PlatformMark platform={draft.platform} />
+                <PlatformMarks post={draft} />
                 <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium">
-                    {draft.platform === "linkedin" ? "LinkedIn" : "Facebook"}: {draft.title}
-                  </div>
+                  <div className="truncate text-sm font-medium">{draft.title}</div>
                   <div className="text-xs text-muted-foreground">
-                    {draft.platform === "linkedin" ? "LinkedIn" : "Facebook"} · Generated{" "}
-                    {formatDistanceToNow(new Date(draft.createdAt), { addSuffix: true })}
+                    {formatPostDate(draft.scheduledDate)} · {platformsLabel(draft)}
                   </div>
                 </div>
                 <Button asChild size="sm" variant="outline" className="rounded-full">
-                  <Link href="/dashboard/studio">Review</Link>
+                  <Link href={`/dashboard/studio?post=${draft.id}`}>Review</Link>
                 </Button>
               </li>
             ))}
@@ -373,6 +357,7 @@ export default function OverviewPage() {
             {(data?.calendar ?? []).map((day) => (
               <div
                 key={day.date}
+                title={day.status ? STATUS_STYLES[day.status].label : "No post"}
                 className={cn(
                   "flex min-h-24 flex-col items-center justify-center rounded-2xl border px-0.5 py-2 text-center transition-transform hover:-translate-y-0.5",
                   day.isToday
@@ -386,10 +371,15 @@ export default function OverviewPage() {
                   <span className="block sm:inline">{day.day}</span>
                 </div>
                 <div className="mt-2 flex h-4 items-center justify-center">
-                  {day.published ? (
-                    <Check className={cn("size-3.5", day.isToday ? "text-white" : "text-emerald-500")} weight="bold" />
-                  ) : day.scheduled ? (
-                    <span className={cn("size-1.5 rounded-full", day.isToday ? "bg-white" : "bg-violet-500")} />
+                  {day.status ? (
+                    (() => {
+                      const { icon: Icon, badge, label } = STATUS_STYLES[day.status];
+                      return (
+                        <span className={cn("inline-flex size-5 items-center justify-center rounded-full", badge)} aria-label={label}>
+                          <Icon className="size-3" />
+                        </span>
+                      );
+                    })()
                   ) : (
                     <span className={cn("size-1.5 rounded-full border", day.isToday ? "border-white/70" : "border-slate-300 dark:border-slate-600")} />
                   )}

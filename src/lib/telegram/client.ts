@@ -83,6 +83,9 @@ const shortActions: Record<string, string> = {
   regenerate: "g",
   reject: "r",
   view_sources: "s",
+  edit_text: "t",
+  ask_delete: "d",
+  delete: "x",
 };
 
 export function createCallbackData(action: string, draftId: string, nonce: string): string {

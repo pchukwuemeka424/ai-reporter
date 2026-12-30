@@ -14,7 +14,7 @@ import { createTopicIdeas, latestTopicIdeas } from "@/services/topics/ideas.serv
 import { enqueueDailyWorkflow, enqueueTopicWorkflow, runDailyWorkflow, topicJobStatus } from "@/workflows/daily-content/run";
 import { startTestDatabase, stopTestDatabase } from "../helpers/database";
 import { createTestClient } from "../helpers/client";
-import { GOOD_POST, installFakeLlm, removeFakeLlm } from "../helpers/fake-llm";
+import { DISTINCT_POSTS, GOOD_POST, installFakeLlm, removeFakeLlm } from "../helpers/fake-llm";
 
 const locks = vi.hoisted(() => new Map<string, string>());
 vi.mock("@/lib/queue/locks", () => ({
@@ -58,6 +58,7 @@ function story(title: string, daysOld = 0) {
     title,
     retrievedAt: new Date(),
     lastSeenAt: new Date(Date.now() - daysOld * DAY),
+    publishedAt: new Date(Date.now() - daysOld * DAY),
     extractedContent: `${title}. AI security risk for businesses explained in detail. `.repeat(10),
     contentHash: title,
     reliability: "official",
@@ -77,10 +78,7 @@ describe("topic ideas", () => {
 
     expect(ideas.map((idea) => idea.ideaScores?.total)).toEqual([90, 75, 60, 55, 40]);
     expect(ideas.every((idea) => idea.status === "suggested" && idea.country === "Ireland")).toBe(true);
-    const days = ideas.map((idea) => idea.researchDate.toISOString().slice(0, 10));
-    expect(new Set(days).size).toBe(ideas.length);
-    expect(days).toEqual([...days].sort());
-    expect(ideas.every((idea) => idea.metadata?.scheduledOnCalendar)).toBe(true);
+    expect(ideas.some((idea) => idea.metadata?.scheduledOnCalendar)).toBe(false);
     expect((await latestTopicIdeas(clientId)).map((idea) => idea.title)).toEqual(ideas.map((idea) => idea.title));
   });
 });
@@ -90,7 +88,7 @@ describe("chosen topic run", () => {
     const client = await createTestClient("Chosen");
     const clientId = String(client._id);
     const source = await story("AI-built shop leaked customer orders", 60);
-    const prompts = installFakeLlm({ post: () => GOOD_POST.replace("business risk.", "business risk \u2014 for everyone.") });
+    const prompts = installFakeLlm({ post: () => `Your new website works. So does the back door. ${GOOD_POST.replace("business risk.", "business risk \u2014 for everyone.")}` });
     const [, second] = await ideasFor(clientId);
 
     const queued = await enqueueTopicWorkflow({ clientId, topicId: String(second._id) });
@@ -101,7 +99,7 @@ describe("chosen topic run", () => {
 
     await runDailyWorkflow(String(queued.job._id));
     const drafts = await ContentDraft.find({ clientId });
-    expect(drafts).toHaveLength(2);
+    expect(drafts).toHaveLength(1);
     expect(drafts.every((draft) => String(draft.topicId) === String(second._id))).toBe(true);
     expect(drafts.every((draft) => draft.status === "pending_approval" && !draft.fullContent.includes("\u2014"))).toBe(true);
     expect(drafts[0].sourceReferences[0].url).toBe(source.url);
@@ -110,15 +108,17 @@ describe("chosen topic run", () => {
     await expect(enqueueTopicWorkflow({ clientId, topicId: String(second._id) })).rejects.toThrow(/already exist/i);
 
     const topic = await Topic.findById(second._id);
-    expect(topic.exampleScenario).toContain("Picture");
-    prompts.length = 0;
+    expect(topic.exampleScenario).toContain("callback");
+    const prompts2 = installFakeLlm({ post: () => DISTINCT_POSTS[1] });
     await reviseDraft({ clientId, draftId: String(drafts[0]._id), instructions: "Shorter", workflowRunId: String(drafts[0].workflowRunId) });
-    const writerPrompt = prompts.find((prompt) => prompt.includes('"hashtags"'));
+    expect(prompts.length).toBeGreaterThan(0);
+    const writerPrompt = prompts2.find((prompt) => prompt.includes('"hashtags"'));
     expect(writerPrompt).toContain(second.hook);
     expect(topic.hook).toBe(second.hook);
     expect(writerPrompt).toContain(topic.exampleScenario);
     expect(writerPrompt).not.toContain("Country or region");
-    expect(writerPrompt).toContain("Do not name a country");
+    // The editor chose Ireland for this topic.
+    expect(writerPrompt).toContain("may refer to Ireland");
   });
 
   it("reports missing evidence, writes nothing, and can be tried again", async () => {
@@ -140,7 +140,7 @@ describe("chosen topic run", () => {
     expect((await topicJobStatus(clientId, String(first._id))).status).toBe("completed");
   });
 
-  it("runs alongside a daily run without either replacing the other", async () => {
+  it("takes the next free date alongside a daily run without either replacing the other", async () => {
     installFakeLlm();
     const client = await createTestClient("Both", { platforms: ["linkedin"] });
     const clientId = String(client._id);
@@ -149,8 +149,9 @@ describe("chosen topic run", () => {
     const [first] = await ideasFor(clientId);
 
     const chosen = await enqueueTopicWorkflow({ clientId, topicId: String(first._id) });
-    const daily = await enqueueDailyWorkflow({ clientId, triggeredBy: "manual", force: true });
+    const daily = await enqueueDailyWorkflow({ clientId, triggeredBy: "manual" });
     expect(daily.duplicate).toBe(false);
+    expect(daily.executionDate > chosen.executionDate).toBe(true);
     expect((await ScheduledJob.findById(chosen.job._id))?.status).toBe("queued");
 
     await Promise.all([runDailyWorkflow(String(chosen.job._id)), runDailyWorkflow(String(daily.job._id))]);

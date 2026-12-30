@@ -3,7 +3,7 @@ import { Schema, model, models, type InferSchemaType } from "mongoose";
 const publicationSchema = new Schema(
   {
     clientId: { type: Schema.Types.ObjectId, ref: "Client", required: true, index: true },
-    draftId: { type: Schema.Types.ObjectId, ref: "ContentDraft", required: true, unique: true },
+    draftId: { type: Schema.Types.ObjectId, ref: "ContentDraft", required: true },
     platform: { type: String, enum: ["facebook", "linkedin"], required: true },
     scheduledFor: { type: Date, required: true, index: true },
     status: {
@@ -23,6 +23,7 @@ const publicationSchema = new Schema(
   { timestamps: true, collection: "publications" },
 );
 
+publicationSchema.index({ draftId: 1, platform: 1 }, { unique: true });
 publicationSchema.index({ status: 1, scheduledFor: 1 });
 
 export type PublicationDocument = InferSchemaType<typeof publicationSchema> & {

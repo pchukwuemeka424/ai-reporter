@@ -18,7 +18,7 @@ export async function generateMetadata(): Promise<Metadata> {
   const title = await getAppName();
   return {
     title,
-    description: "Original AI-risk reporting for businesses, schools, and families, with human approval.",
+    description: "One consultant-style post a day on technology, cybersecurity and AI, with human approval.",
   };
 }
 

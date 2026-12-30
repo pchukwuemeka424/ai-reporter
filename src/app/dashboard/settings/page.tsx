@@ -43,7 +43,7 @@ import { TelegramCredentialFields } from "@/components/dashboard/telegram-fields
 import { useHydrated } from "@/hooks/use-hydrated";
 import { LLM_PROVIDER_LABELS, LLM_PROVIDERS, type LlmModelOption, type LlmProviderName } from "@/lib/llm/types";
 import { OPENROUTER_AGENT_MODELS, OPENROUTER_FALLBACK_RECOMMENDATION, recommendationFor } from "@/lib/llm/recommendations";
-import { DESK_AGENTS, RETIRED_PILLAR_KEYS } from "@/config/defaults";
+import { COUNTRY_SUGGESTIONS, DEFAULT_AUDIENCE, DEFAULT_BRAND_VOICE, DEFAULT_REGION, DEFAULT_TECHNICAL_DEPTH, DESK_AGENTS, RETIRED_PILLAR_KEYS } from "@/config/defaults";
 import { cn } from "@/lib/utils";
 
 type SettingsTab = "general" | "models" | "publishing" | "pillars" | "workflow" | "security";
@@ -110,6 +110,9 @@ interface ClientRecord {
   publishingPaused?: boolean;
   brandVoice?: string;
   audience?: string;
+  regionalRelevance?: string;
+  technicalDepth?: string;
+  postLength?: string;
 }
 
 interface SocialPayload {
@@ -206,7 +209,9 @@ function SettingsView() {
   const [hour, setHour] = useState<string>("");
   const [minute, setMinute] = useState<string>("");
   const [timezone, setTimezone] = useState("");
-  const [topicCount, setTopicCount] = useState("");
+  const [region, setRegion] = useState<string | null>(null);
+  const [depth, setDepth] = useState("");
+  const [postLength, setPostLength] = useState("");
   const [repeatDays, setRepeatDays] = useState("");
   const [quality, setQuality] = useState("");
   const [revisions, setRevisions] = useState("");
@@ -257,13 +262,15 @@ function SettingsView() {
   const generationHour = hour || String(client?.generationHour ?? settings?.dailyHour ?? 6);
   const generationMinute = minute || String(client?.generationMinute ?? settings?.dailyMinute ?? 0);
   const selectedTimezone = timezone || client?.timezone || settings?.timezone || "Europe/London";
-  const selectedTopicCount = topicCount || String(client?.dailyTopicCount ?? settings?.dailyTopicCount ?? 1);
+  const selectedRegion = region ?? (client?.regionalRelevance || DEFAULT_REGION);
+  const selectedDepth = depth || client?.technicalDepth || DEFAULT_TECHNICAL_DEPTH;
+  const selectedLength = postLength || client?.postLength || "medium";
   const selectedRepeatDays = repeatDays || String(client?.topicRepeatDays ?? settings?.topicRepeatDays ?? 90);
   const selectedQuality = quality || String(client?.qualityMinimumScore ?? settings?.qualityMinimumScore ?? 80);
   const selectedRevisions = revisions || String(settings?.maxRevisionAttempts ?? 3);
   const selectedAppName = appName || settings?.appName || "AI Risk Desk";
-  const selectedBrandVoice = brandVoice || client?.brandVoice || "reporter for a large organisation, precise and serious";
-  const selectedAudience = audience || client?.audience || "business leaders, security-aware professionals, parents, and educators";
+  const selectedBrandVoice = brandVoice || client?.brandVoice || DEFAULT_BRAND_VOICE;
+  const selectedAudience = audience || client?.audience || DEFAULT_AUDIENCE;
   const selectedMailProvider = mailProvider || settings?.mail?.provider || "smtp";
   const selectedFromEmail = fromEmail ?? settings?.mail?.fromEmail ?? "";
   const selectedFromName = fromName ?? settings?.mail?.fromName ?? "";
@@ -332,7 +339,7 @@ function SettingsView() {
         timezone: selectedTimezone,
         dailyHour: Number(generationHour),
         dailyMinute: Number(generationMinute),
-        dailyTopicCount: Number(selectedTopicCount),
+        dailyTopicCount: 1,
         topicRepeatDays: Number(selectedRepeatDays),
         qualityMinimumScore: Number(selectedQuality),
         maxRevisionAttempts: Number(selectedRevisions),
@@ -378,12 +385,15 @@ function SettingsView() {
           timezone: selectedTimezone,
           generationHour: Number(generationHour),
           generationMinute: Number(generationMinute),
-          dailyTopicCount: Number(selectedTopicCount),
+          dailyTopicCount: 1,
           topicRepeatDays: Number(selectedRepeatDays),
           qualityMinimumScore: Number(selectedQuality),
           publishingPaused,
           brandVoice: selectedBrandVoice,
           audience: selectedAudience,
+          regionalRelevance: selectedRegion.trim() || DEFAULT_REGION,
+          technicalDepth: selectedDepth,
+          postLength: selectedLength,
         });
       }
       setOpenrouterApiKey("");
@@ -429,21 +439,26 @@ function SettingsView() {
           topicRepeatDays: 90,
           qualityMinimumScore: 80,
           publishingPaused: false,
-          brandVoice: "reporter for a large organisation, precise and serious",
-          audience: "business leaders, security-aware professionals, parents, and educators",
+          brandVoice: DEFAULT_BRAND_VOICE,
+          audience: DEFAULT_AUDIENCE,
+          regionalRelevance: DEFAULT_REGION,
+          technicalDepth: DEFAULT_TECHNICAL_DEPTH,
+          postLength: "medium",
         });
       }
       setPaused(false);
       setHour("6");
       setMinute("0");
       setTimezone("Europe/London");
-      setTopicCount("1");
+      setRegion(DEFAULT_REGION);
+      setDepth(DEFAULT_TECHNICAL_DEPTH);
+      setPostLength("medium");
       setRepeatDays("90");
       setQuality("80");
       setRevisions("3");
       setAppName("AI Risk Desk");
-      setBrandVoice("reporter for a large organisation, precise and serious");
-      setAudience("business leaders, security-aware professionals, parents, and educators");
+      setBrandVoice(DEFAULT_BRAND_VOICE);
+      setAudience(DEFAULT_AUDIENCE);
       setEmailApprovedCopy(false);
       await refresh();
       return "Defaults restored. Saved API keys were left unchanged.";
@@ -602,12 +617,36 @@ function SettingsView() {
                 </div>
                 <div className="mt-4 grid gap-3 sm:grid-cols-2">
                   <div className="grid gap-2">
-                    <Label htmlFor="brandVoice">Reporter voice</Label>
+                    <Label htmlFor="brandVoice">Writing voice</Label>
                     <Textarea id="brandVoice" value={selectedBrandVoice} onChange={(event) => setBrandVoice(event.target.value)} maxLength={500} />
                   </div>
                   <div className="grid gap-2">
                     <Label htmlFor="audience">Audience</Label>
                     <Textarea id="audience" value={selectedAudience} onChange={(event) => setAudience(event.target.value)} maxLength={500} />
+                  </div>
+                  <div className="grid content-start gap-2">
+                    <Label htmlFor="region">Audience region</Label>
+                    <Input id="region" list="region-options" value={selectedRegion} onChange={(event) => setRegion(event.target.value)} maxLength={200} />
+                    <datalist id="region-options">
+                      {COUNTRY_SUGGESTIONS.map((option) => <option key={option} value={option} />)}
+                    </datalist>
+                    <p className="text-xs text-muted-foreground">Global keeps posts free of country-specific references unless a subject requires one.</p>
+                  </div>
+                  <div className="grid content-start gap-2">
+                    <Label htmlFor="depth">Technical depth</Label>
+                    <NativeSelect id="depth" className="w-full" value={selectedDepth} onChange={(event) => setDepth(event.target.value)}>
+                      <option value="accessible">Accessible</option>
+                      <option value="balanced">Balanced</option>
+                      <option value="technical">Technical</option>
+                    </NativeSelect>
+                  </div>
+                  <div className="grid content-start gap-2">
+                    <Label htmlFor="postLength">Post length</Label>
+                    <NativeSelect id="postLength" className="w-full" value={selectedLength} onChange={(event) => setPostLength(event.target.value)}>
+                      <option value="short">Short (up to 1,200 characters)</option>
+                      <option value="medium">Medium (up to 2,500 characters)</option>
+                      <option value="long">Long (up to 3,000 characters)</option>
+                    </NativeSelect>
                   </div>
                 </div>
               </section>
@@ -708,8 +747,8 @@ function SettingsView() {
               <div className="mb-3 text-sm font-semibold text-[#10284a] dark:text-white">{tab === "workflow" ? "Workflow" : "General"}</div>
               <div className="grid gap-3 sm:grid-cols-2">
                 <div className="grid gap-2">
-                  <Label htmlFor="topicCount">Daily topic count</Label>
-                  <Input id="topicCount" type="number" min={1} max={5} value={selectedTopicCount} onChange={(event) => setTopicCount(event.target.value)} />
+                  <Label htmlFor="topicCount">Posts per day</Label>
+                  <Input id="topicCount" value="1 post, shared by LinkedIn and Facebook" readOnly disabled />
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="repeatDays">Topic repeat days</Label>
@@ -722,6 +761,7 @@ function SettingsView() {
                 <div className="grid gap-2">
                   <Label htmlFor="revisions">Max revision attempts</Label>
                   <Input id="revisions" type="number" min={1} max={6} value={selectedRevisions} onChange={(event) => setRevisions(event.target.value)} />
+                  <p className="text-xs text-muted-foreground">At most two rewrites are used in each generation attempt.</p>
                 </div>
               </div>
             </section>
@@ -1148,7 +1188,7 @@ function SettingsView() {
             <div className="mb-3 text-sm font-semibold text-[#10284a] dark:text-white">General</div>
             <dl className="space-y-2 text-sm">
               <div className="flex justify-between gap-2"><dt className="text-muted-foreground">App name</dt><dd className="font-medium">{selectedAppName}</dd></div>
-              <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Daily topics</dt><dd className="font-medium">{selectedTopicCount}</dd></div>
+              <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Daily posts</dt><dd className="font-medium">1</dd></div>
               <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Quality minimum</dt><dd className="font-medium">{selectedQuality}</dd></div>
               <div className="flex justify-between gap-2"><dt className="text-muted-foreground">Revision attempts</dt><dd className="font-medium">{selectedRevisions}</dd></div>
             </dl>

@@ -4,9 +4,9 @@ import { jsonOk } from "@/lib/api/http";
 import { UserError } from "@/lib/errors";
 import { ingestConfiguredSources } from "@/lib/research/sources";
 import { assertSafeUrl } from "@/lib/security/ssrf";
-import { isCveHeadline, isDeskEvidence } from "@/lib/topics/scoring";
+import { isPostEvidence } from "@/lib/topics/scoring";
 import { slugify, truncate } from "@/lib/utils";
-import { HIDDEN_TOPIC_STATUSES, RETIRED_PILLAR_KEYS } from "@/config/defaults";
+import { HIDDEN_TOPIC_STATUSES, RETIRED_PILLAR_KEYS, RETIRED_SOURCE_KEYS } from "@/config/defaults";
 import { ContentPillar } from "@/models/ContentPillar";
 import { ResearchSource } from "@/models/ResearchSource";
 import { ResearchSourceRegistry } from "@/models/ResearchSourceRegistry";
@@ -59,8 +59,8 @@ export async function GET(request: Request) {
     const weekAgo = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
     const items = sources
-      .filter((source) => !isCveHeadline(source.title, source.extractedContent || ""))
-      .filter((source) => isDeskEvidence(source.title, source.extractedContent || ""))
+      .filter((source) => !RETIRED_SOURCE_KEYS.includes(source.sourceKey ?? ""))
+      .filter((source) => isPostEvidence(source.title, source.extractedContent || ""))
       .map((source) => {
         const summary = truncate(source.extractedContent || source.title, 220);
         const categories = categoriesFor({
@@ -93,7 +93,7 @@ export async function GET(request: Request) {
     const safetyItems = recent.filter((item) => item.categories.includes("safety"));
     const enabled = registry.filter((item) => item.enabled).length;
     const deskTopics = topics.filter(
-      (topic) => !isCveHeadline(topic.title, topic.description || "") && !RETIRED_PILLAR_KEYS.includes(topic.pillarKey),
+      (topic) => !RETIRED_PILLAR_KEYS.includes(topic.pillarKey),
     );
 
     return jsonOk({

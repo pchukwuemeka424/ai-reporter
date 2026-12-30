@@ -23,7 +23,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
             draftId: id,
             clientId,
             publishedAt: body.publishedAt ? new Date(body.publishedAt) : new Date(),
-            platform: body.platform ?? "facebook",
+            platform: body.platform,
           }),
         );
       }
@@ -32,6 +32,7 @@ export async function POST(request: Request, context: { params: Promise<{ id: st
           draftId: id,
           clientId,
           decision: body.decision,
+          source: "dashboard",
           notes: body.notes,
         }),
       );

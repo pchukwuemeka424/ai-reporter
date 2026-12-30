@@ -42,7 +42,7 @@ export function SearchDialog() {
     queryKey: ["search-drafts", clientId],
     enabled: open && Boolean(clientId),
     queryFn: () =>
-      apiGet<{ items: Array<{ _id: string; fullContent: string; platform: string; topicId?: { title?: string } }> }>(
+      apiGet<{ items: Array<{ _id: string; fullContent: string; scheduledDate?: string; topicId?: { title?: string } }> }>(
         withClientId("/api/content?limit=40", clientId),
       ),
   });
@@ -149,9 +149,9 @@ export function SearchDialog() {
                       <button
                         type="button"
                         className="flex w-full rounded-lg px-2 py-2 text-left text-sm hover:bg-muted"
-                        onClick={() => go("/dashboard/studio")}
+                        onClick={() => go(`/dashboard/studio?post=${item._id}`)}
                       >
-                        <span className="line-clamp-2">{item.topicId?.title ?? item.fullContent}</span>
+                        <span className="line-clamp-2">{item.scheduledDate ? `${item.scheduledDate} · ` : ""}{item.topicId?.title ?? item.fullContent}</span>
                       </button>
                     </li>
                   ))}

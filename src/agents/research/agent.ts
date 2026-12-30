@@ -25,14 +25,14 @@ export async function runResearchAgent(input: {
     clientId: input.clientId,
     workflowRunId: input.workflowRunId,
     task: `Research assignment: ${input.topicTitle}`,
-    system: `${SAFETY_SYSTEM_RULES} Gather only evidence that serves this assignment. Separate what sources actually say from what a reporter still cannot claim. Do not invent sources. Do not turn the assignment into a CVE recap. Collect relevant supported facts even if they support only part of the proposed angle, and preserve any limits or qualifications in the sources.`,
+    system: `${SAFETY_SYSTEM_RULES} Gather only evidence that serves this subject. Prefer substantive findings: how something works, what changed, who is affected, limitations and recommended practice. Separate what sources actually say from inference. For vulnerabilities and current events, record identifiers, affected products, dates and figures exactly as the sources give them. Do not invent sources. Preserve any limits or qualifications in the sources.`,
     user: [
       `Assignment: ${input.topicTitle}`,
       `Description: ${input.topicDescription}`,
       wrapUntrustedContent(
         "SOURCES",
         input.evidence
-          .map((item) => `[${item.ref}] ${item.sourceTitle} | ${item.publisher} | ${item.sourceUrl}\n${item.extractedText}`)
+          .map((item) => `[${item.ref}] ${item.sourceTitle} | ${item.publisher} | ${item.publicationDate ?? "undated reference"} | ${item.sourceUrl}\n${item.extractedText}`)
           .join("\n\n"),
       ),
       wrapUntrustedContent(

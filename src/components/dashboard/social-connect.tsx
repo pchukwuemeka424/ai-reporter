@@ -36,7 +36,7 @@ export function SocialConnect({ clientId }: { clientId: string }) {
     void action.run("page", async () => {
       await apiSend(`/api/social/accounts?clientId=${clientId}`, "POST", { pendingId, pageId });
       await query.refetch();
-      return "Page connected. Approved drafts with a posting slot will be scheduled.";
+      return "Page connected. Approved posts will be scheduled for their date.";
     });
   }
 

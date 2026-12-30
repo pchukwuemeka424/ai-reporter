@@ -9,7 +9,6 @@ import { ContentPillar } from "@/models/ContentPillar";
 import { Topic } from "@/models/Topic";
 import { WorkflowRun } from "@/models/WorkflowRun";
 import { DEFAULT_AGENT_MODELS, DESK_AGENTS, RETIRED_PILLAR_KEYS } from "@/config/defaults";
-import { isCveHeadline } from "@/lib/topics/scoring";
 import type { AgentName } from "@/types";
 
 const AGENTS = DESK_AGENTS.map((agent) => ({ key: agent.key, label: agent.label, idleTask: agent.idleTask }));
@@ -17,8 +16,8 @@ const AGENTS = DESK_AGENTS.map((agent) => ({ key: agent.key, label: agent.label,
 const STEPS = [
   { key: "topic", label: "Desk Assignment", agents: ["assignment-editor"] as AgentName[] },
   { key: "research", label: "Research & Verification", agents: ["desk-research", "research-verification"] as AgentName[] },
-  { key: "risk", label: "Risk Analysis", agents: ["risk-analysis", "editorial-standards"] as AgentName[] },
-  { key: "content", label: "Reporter Packages", agents: ["professional-desk", "natural-voice", "copy-editor"] as AgentName[] },
+  { key: "risk", label: "Analysis & Strategy", agents: ["risk-analysis", "editorial-standards"] as AgentName[] },
+  { key: "content", label: "Post Writing", agents: ["professional-desk", "copy-editor"] as AgentName[] },
   { key: "review", label: "Fact-check & Safety", agents: ["fact-checker", "safety-compliance"] as AgentName[] },
   { key: "quality", label: "Quality Review", agents: ["editorial-quality"] as AgentName[] },
   { key: "telegram", label: "Telegram Delivery", agents: [] as AgentName[] },
@@ -194,7 +193,7 @@ export async function GET(request: Request) {
             completedAt: latestWorkflow.completedAt,
             error: latestWorkflow.error,
             topics: topics
-              .filter((topic) => !RETIRED_PILLAR_KEYS.includes(topic.pillarKey) && !isCveHeadline(topic.title))
+              .filter((topic) => !RETIRED_PILLAR_KEYS.includes(topic.pillarKey))
               .map((topic) => ({
                 title: topic.title,
                 pillarName: pillarName.get(topic.pillarKey) ?? topic.pillarKey,

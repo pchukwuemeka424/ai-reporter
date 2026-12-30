@@ -1,16 +1,13 @@
-import { addDays } from "date-fns";
-import { formatInTimeZone, fromZonedTime } from "date-fns-tz";
 import { z } from "zod";
-import { CALENDAR_TOPIC_STATUS } from "@/config/defaults";
 import { runTopicStrategist } from "@/agents/topic-strategist/agent";
-import { profileForTopic } from "@/lib/clients/profile";
+import { isGlobalRegion, profileForTopic } from "@/lib/clients/profile";
 import { loadClientProfile } from "@/lib/clients/scope";
 import { humanise } from "@/lib/content/humanise";
 import { connectDatabase } from "@/lib/database/connection";
 import { UserError } from "@/lib/errors";
 import { isCostLimitError } from "@/lib/llm/budget-error";
 import { logger } from "@/lib/logging/logger";
-import { isCveHeadline, isDuplicateTopic, scoreIdea } from "@/lib/topics/scoring";
+import { isDuplicateTopic, scoreIdea } from "@/lib/topics/scoring";
 import { slugify } from "@/lib/utils";
 import { Topic } from "@/models/Topic";
 import { assignPillar, enabledPillars, usedTitles } from "@/services/topics/discovery.service";
@@ -28,36 +25,6 @@ export const ideasInputSchema = z.object({
   country: z.string().trim().max(80).optional(),
   sourceUrl: z.union([z.literal(""), sourceUrlSchema]).optional(),
 });
-
-function zonedDay(value: Date, timeZone: string) {
-  return formatInTimeZone(value, timeZone, "yyyy-MM-dd");
-}
-
-/** One idea per day, starting today, skipping days that already have a calendar topic. */
-async function openCalendarDays(clientId: string, timeZone: string, count: number) {
-  const today = zonedDay(new Date(), timeZone);
-  const taken = new Set(
-    (
-      await Topic.find({
-        clientId,
-        ...CALENDAR_TOPIC_STATUS,
-        researchDate: { $gte: fromZonedTime(`${today}T00:00:00`, timeZone) },
-      })
-        .select("researchDate")
-        .lean()
-    ).map((topic) => zonedDay(topic.researchDate, timeZone)),
-  );
-  const days: Date[] = [];
-  let cursor = today;
-  while (days.length < count) {
-    if (!taken.has(cursor)) {
-      days.push(fromZonedTime(`${cursor}T09:00:00`, timeZone));
-      taken.add(cursor);
-    }
-    cursor = formatInTimeZone(addDays(fromZonedTime(`${cursor}T12:00:00`, timeZone), 1), timeZone, "yyyy-MM-dd");
-  }
-  return days;
-}
 
 /** Turns a rough topic into scored angles and saves them for the person to choose from. */
 export async function createTopicIdeas(clientId: string, input: z.infer<typeof ideasInputSchema>) {
@@ -87,12 +54,15 @@ export async function createTopicIdeas(clientId: string, input: z.infer<typeof i
   const kept: string[] = [];
   const usable = ideas.filter((idea) => {
     const title = idea.title.trim();
-    if (!title || isCveHeadline(title, idea.description) || isDuplicateTopic(title, kept, 0.8)) return false;
+    if (!title || isDuplicateTopic(title, kept, 0.8)) return false;
+    // A CVE may only come from the editor or from stored evidence.
+    const known = `${input.topic} ${source?.extractedContent ?? ""} ${stories.map((story) => `${story.title} ${story.extractedContent ?? ""}`).join(" ")}`.toUpperCase();
+    if ((`${title} ${idea.description}`.toUpperCase().match(/CVE-\d{4}-\d{4,7}/g) ?? []).some((id) => !known.includes(id))) return false;
     kept.push(title);
     return true;
   });
   if (!usable.length) {
-    throw new UserError("Those ideas read like vulnerability bulletins. Describe the risk to people or businesses instead.");
+    throw new UserError("No usable ideas were returned. Try describing the topic differently or add a source link.");
   }
 
   const ideaBatchId = crypto.randomUUID();
@@ -102,9 +72,8 @@ export async function createTopicIdeas(clientId: string, input: z.infer<typeof i
       return { idea, title, scores: scoreIdea({ ...idea, title }, previousTitles) };
     })
     .sort((a, b) => b.scores.total - a.scores.total);
-  const days = await openCalendarDays(clientId, profile.timezone, ranked.length);
   const created = await Topic.insertMany(
-    ranked.map(({ idea, title, scores }, index) => {
+    ranked.map(({ idea, title, scores }) => {
       const description = humanise(idea.description.trim()) || title;
       return {
         clientId,
@@ -125,9 +94,8 @@ export async function createTopicIdeas(clientId: string, input: z.infer<typeof i
         hook: humanise(idea.hook.trim()),
         audience: idea.audience.trim(),
         discussionQuestion: humanise(idea.discussionQuestion.trim()),
-        country: profile.regionalRelevance,
-        researchDate: days[index],
-        metadata: { scheduledOnCalendar: true },
+        ...(input.country && !isGlobalRegion(input.country) ? { country: input.country } : {}),
+        researchDate: new Date(),
         sourceIds: source ? [source._id] : [],
         sourceUrls: source ? [source.url] : [],
         keywords: title.split(/\W+/).filter((token) => token.length > 3).slice(0, 8),

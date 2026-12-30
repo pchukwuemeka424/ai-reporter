@@ -152,3 +152,37 @@ export async function fetchReadableDocument(url: string): Promise<FetchedDocumen
     contentType,
   };
 }
+
+/** Reads article links from a news listing page that has no feed, such as ENISA's. */
+export function parseNewsListing(html: string, baseUrl: string) {
+  const { document } = new JSDOM(html, { url: baseUrl }).window;
+  const seen = new Set<string>();
+  const items: Array<{ title: string; url: string; publishedAt?: Date; summary: string; publisher?: string }> = [];
+  for (const link of document.querySelectorAll("h2 a[href], h3 a[href]")) {
+    const href = link.getAttribute("href")?.trim();
+    const title = cleanText(link.textContent ?? "");
+    if (!href || !title) continue;
+    const url = new URL(href, baseUrl);
+    const base = new URL(baseUrl);
+    if (url.hostname !== base.hostname || !url.pathname.startsWith(`${base.pathname.replace(/\/$/, "")}/`)) continue;
+    if (seen.has(url.href)) continue;
+    seen.add(url.href);
+    const block = link.closest("article, .publication-content, .views-row, li") ?? link.parentElement?.parentElement;
+    const time = block?.querySelector("time");
+    items.push({
+      title,
+      url: url.href,
+      publishedAt: parseFeedDate(time?.getAttribute("datetime") ?? time?.textContent ?? undefined),
+      summary: cleanText(block?.querySelector(".content, p:not(.metadata)")?.textContent ?? ""),
+    });
+  }
+  items.sort((a, b) => (b.publishedAt?.getTime() ?? 0) - (a.publishedAt?.getTime() ?? 0));
+  return items.slice(0, MAX_FEED_ITEMS);
+}
+
+export async function fetchListingItems(url: string) {
+  const { response, finalUrl } = await safeFetch(url);
+  const items = parseNewsListing(await readLimited(response), finalUrl);
+  if (!items.length) throw new Error("No articles found on the listing page");
+  return { finalUrl, items };
+}

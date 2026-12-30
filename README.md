@@ -1,14 +1,16 @@
 # AI Reporter
 
-AI Reporter, also called **AI Risk Desk** in the application, is an automated reporting and social media publishing system. It uses a team of AI agents to research AI-related risks, write original posts for LinkedIn and Facebook, check those posts for accuracy and safety, and send them to a human editor for approval. It also prepares a daily research newsletter.
+AI Reporter, also called **AI Risk Desk** in the application, is a content research and editorial assistant. A team of AI agents researches one subject a day and writes a single consultant-style post, which is checked for accuracy, safety, depth and originality and then sent to a human editor for approval. The same approved text is used on LinkedIn and Facebook. A separate workflow prepares a daily research newsletter.
 
-The content is written for businesses, schools, and families. Coverage includes AI in cybersecurity businesses, AI-assisted attacks, phishing, deepfakes, image-AI awareness, vibe coding, and the risks AI poses to children. The desk develops its own stories from editorial topics and uses collected sources as evidence. Its reporting focuses on explaining risks and recommending protective practices.
+Posts are written for a global audience of professionals, business owners, technology practitioners and everyday technology users. Coverage spans cybersecurity, threats and vulnerabilities, AI and its governance, adoption and security, data protection and data loss prevention, deepfakes, children's online safety, digital transformation, emerging technology risks, business technology and everyday technology.
 
 Every social media post requires human approval of its exact text before publication.
 
 ## Contents
 
 - [Automation workflow](#automation-workflow)
+- [One post per day](#one-post-per-day)
+- [Upgrading an existing installation](#upgrading-an-existing-installation)
 - [Daily schedule](#daily-schedule)
 - [Dashboard features](#dashboard-features)
 - [Architecture](#architecture)
@@ -24,67 +26,108 @@ Every social media post requires human approval of its exact text before publica
 
 ```mermaid
 flowchart TD
-    A[Scheduled or manual start] --> B[Collect research from feeds]
-    B --> C[Assign an original topic]
-    M[Editor chooses a topic and angle] --> D
-    C --> D[Research the topic]
+    A[Scheduled or manual start] --> Z{Date free and no job running?}
+    Z -- No --> S[Return existing state]
+    Z -- Yes --> B[Collect research from feeds]
+    B --> C[Assign one subject tied to specific sources]
+    M[Editor chooses a topic, angle and free date] --> D
+    C --> D[Research the subject]
     D --> E{Evidence verified?}
-    E -- No --> X[Stop this topic]
-    E -- Yes --> F[Analyse risks and impact]
-    F --> G[Plan the angle for each platform]
-    G --> H[Write LinkedIn post]
-    G --> I[Write Facebook post]
-    H --> J[Copy-edit drafts]
-    I --> J
-    J --> K[Fact-check and safety review]
-    K --> L{Quality checks passed?}
-    L -- No, revisions remain --> R[Revise failing drafts]
-    R --> J
+    E -- No --> X[Discard and log the reason]
+    E -- Yes --> F[Analyse mechanism, trade-offs and impact]
+    F --> G[Choose one central idea and a fresh structure]
+    G --> H[Write and copy-edit one post]
+    H --> I[Validate wording and check for duplicates]
+    I --> K[Fact-check, safety review and quality scoring]
+    K --> L{All checks passed?}
+    L -- No, rewrites remain --> H
     L -- No, limit reached --> X
-    L -- Yes --> T[Send drafts to Telegram and dashboard]
+    L -- Yes --> T[Save one post and send it for review]
     T --> U{Human decision}
-    U -- Request revision --> V[Rewrite and repeat all checks]
+    U -- Regenerate --> V[Rewrite in place and repeat all checks]
     V --> T
-    U -- Reject --> W[Discard and cancel pending publication]
-    U -- Approve --> P[Schedule for connected LinkedIn or Facebook page]
-    U -- Approve, no connected page --> Q[Copy and publish manually]
+    U -- Reject --> W[Keep as rejected]
+    U -- Delete --> Y[Remove from the calendar and cancel publication]
+    U -- Approve --> P[Publish the same text to LinkedIn and Facebook]
 ```
 
 ### 1. Collect research and choose a topic
 
-The background worker regularly collects articles from research feeds. The assignment editor chooses a fresh issue based on the editorial pillars, recent research, and the knowledge base. An editor can also start a run manually, enter a topic, and choose from the angles suggested by the topic strategist.
+The background worker regularly collects articles from research feeds, including CISA's Known Exploited Vulnerabilities catalogue and ENISA. Each category also has standing reference sources. The assignment editor rotates through categories, prefers the one used least recently, and ties the day's subject to one to three sources about that same subject. An editor can also start a run manually, enter a topic, and choose from the angles suggested by the topic strategist.
 
 ### 2. Research and verify
 
-The research agent extracts and summarizes evidence for the assigned topic. The verification agent confirms that evidence against its sources. If the evidence cannot be verified, the workflow stops that topic, and the daily run can try another assignment.
+The research agent extracts evidence and the verification agent confirms it against its sources. Breaking news and current vulnerabilities need a recent, dated source from a reliable publisher. If the evidence cannot be verified, that topic is dropped and the run can try one other.
 
 ### 3. Analyse and plan
 
-The risk analysis agent explains the issue in plain language and describes its technical, business, and privacy impact, along with recommended practices. The editorial strategy agent then defines the audience, angle, opening hook, example, and discussion question for each platform.
+The analyst covers how the subject works, why it matters, trade-offs, opportunities and implementation challenges. The strategist picks one central idea and a structure, opening and closing that differ from recent posts. A closing question is optional.
 
 ### 4. Write and edit
 
-Separate writers create a professional LinkedIn briefing and a conversational Facebook post in parallel. Each post ends with a question for the audience. A copy editor improves grammar, clarity, and natural language while preserving the facts.
+One writer produces a single post of at most 3,000 characters for both LinkedIn and Facebook. A copy editor improves grammar and clarity while preserving the facts.
+
+Posts default to a global audience. Countries, currencies, national laws and regulators are allowed only when the subject requires them and the evidence supports them, or when an editor chose that region. Vendors, products and international standards may be named.
 
 ### 5. Review quality
 
-Fact-checking and safety review run in parallel. The fact checker compares claims with verified evidence, and the safety reviewer blocks unsafe, operational, or exploitative content. An editorial quality agent scores the writing, and the system checks post length, structure, and banned phrases.
+Deterministic checks run first and reject generic AI phrasing, emojis, headings, long bullet lists, placeholders, cut-off text, unnecessary regional references, and any CVE identifier or statistic missing from the evidence. Duplicate detection follows, comparing the post with all earlier posts, including deleted ones:
 
-Drafts that fail are rewritten and checked again, up to a configurable limit (3 revisions by default). The default minimum quality score is 80. Drafts that still fail after the final revision are withheld from approval.
+- a SHA-256 fingerprint of the normalised text
+- word sequence and vocabulary similarity, stricter for approved posts
+- semantic similarity from embeddings, with borderline matches judged by the quality reviewer
+- repeated openings, conclusions and structures
+
+If embeddings are unavailable, stricter wording checks apply.
+
+The fact checker accepts established technical explanation and general examples, and rejects unsupported statistics, incidents, research and invented client stories. The safety reviewer blocks unsafe content. The quality reviewer scores depth, accuracy, originality and writing, and flags hype, generic phrasing and mixed subjects. The default minimum quality score is 80.
+
+A failing post is rewritten up to twice. If it still fails, it is discarded and the reason is logged on the job. No post is saved.
 
 ### 6. Approve and publish
 
-Approved-by-review drafts are delivered to authorized editors through Telegram and are available on the dashboard's **Approvals** page. LinkedIn and Facebook drafts are reviewed independently.
+Telegram and the dashboard act on the same record, which stores whether the approval came from Telegram or the dashboard and when.
 
-- **Approve** schedules the post for the next available slot on a connected social account. If no account is connected, the post remains ready to copy and mark as published manually.
-- **Reject** rejects the draft and cancels any pending publication.
-- **Regenerate** or **Edit** creates a revised version, which goes through the checks again and requires a new approval.
+- **Approve** creates one publication for each connected platform on the post's date, at a configured slot or 09:00. A post approved after its date waits until it is moved. Without a connected account, the post is ready to copy and mark as published manually.
+- **Reject** keeps the post as rejected. Nothing new is generated automatically.
+- **Regenerate** replaces the text in place and keeps the earlier version in its history. It also works on rejected posts. If the new version fails, the previous version is restored with the reason.
+- **Edit** changes the text directly. Editing approved text sends it back for approval.
+- **Delete** removes the post from every view, cancels its publications and invalidates its Telegram buttons and sign-off links.
 
-An external reviewer can approve a single draft through a private sign-off link that expires after 7 days. Editing approved text sends it back for approval. Approved copy can also be sent by email through SMTP or Resend.
+An external reviewer can approve a single post through a private sign-off link that expires after 7 days. That decision is recorded as a dashboard approval with a note. Approved copy can also be sent by email through SMTP or Resend.
 
 ### Daily newsletter
 
 A separate newsletter workflow selects up to five new research stories, skipping stories already used, and writes short summaries explaining why each one matters. It includes links to the original sources and delivers the newsletter through Telegram. The newsletter uses a low-cost model and prefers CheapInference when that provider is configured.
+
+## One post per day
+
+Each client has at most one post per calendar date. A unique index on `dailyKey` (`clientId:date`) enforces this in MongoDB. Scheduled, manual and chosen-topic runs share one job per date, which a worker claims atomically.
+
+The scheduler skips dates that already have a post and dates whose post was deleted. Manual generation accepts any free date in the next 90 days and defaults to the next free one. A failed run does not occupy the date. Scheduled runs make up to three attempts, and up to three manual retries are allowed per date.
+
+Each post keeps separate `generationStatus`, `approvalStatus` and `publishingStatus` fields. The older `status` field is kept in step for reports and analytics.
+
+## Upgrading an existing installation
+
+Existing drafts must be migrated to one post per date. Generation stays paused until this is done. Installations with nothing to delete migrate automatically.
+
+```bash
+npm run migrate:daily-posts              # preview only
+npm run migrate:daily-posts -- --apply   # apply
+```
+
+With Docker, build the new image and run the migration before starting it:
+
+```bash
+docker compose stop worker web
+docker compose build
+docker compose run --rm --no-deps web npm run migrate:daily-posts
+docker compose run --rm --no-deps web npm run migrate:daily-posts -- --apply
+docker compose up -d
+```
+
+The migration keeps one post per date, preferring published, approved, pending and then rejected posts, followed by the highest quality score. **All other drafts and their approval, feedback, Telegram and sign-off records are permanently deleted.** Audit logs are kept. It also clears stored country values, moves default voice, audience and depth settings to the new defaults, and builds the new indexes. Back up the database first.
 
 ## Daily schedule
 
@@ -93,9 +136,9 @@ The default timezone is `Europe/London`.
 | Time | Task |
 | --- | --- |
 | Every 4 hours | Refresh research feeds |
-| 06:00 | Choose topics and generate, check, and revise posts |
+| 06:00 | Choose a subject and generate the day's post |
 | 07:00 | Prepare a newsletter from recent research |
-| 08:00 | Send LinkedIn and Facebook posts to Telegram with approval buttons |
+| 08:00 | Send the day's post to Telegram with approval buttons |
 | 08:15 | Send the newsletter to Telegram |
 
 Each schedule can be enabled, disabled, edited, or run manually on **Live Agents** (`/dashboard/live`). The same page configures the timezone, Telegram recipient, newsletter model, and daily automation spending limit. On first activation, automation starts with upcoming scheduled times. Content that finishes late is sent as soon as it is ready.
@@ -107,19 +150,19 @@ Each schedule can be enabled, disabled, edited, or run manually on **Live Agents
 | Page | Purpose |
 | --- | --- |
 | Overview | See the current state of content and automation |
-| Content Studio | Turn a topic into posts, then review, edit, improve, and approve them |
-| Post Scores | Compare writing and overall quality scores, including earlier revisions |
-| Editorial Calendar | Plan topics and track scheduled content |
-| Desk Evidence | Browse the source material collected for reporting |
+| Content Studio | Turn a topic into a post for a free date, then review, edit, improve, and approve it |
+| Post Scores | Compare writing, depth and overall quality scores |
+| Editorial Calendar | See saved posts by date and status; open one to edit, approve, reject, regenerate, move or delete it |
+| Desk Evidence | Browse the source material collected as evidence |
 | Knowledge Base | Upload research documents, guides, and policies, including PDF and DOCX files, for agents to retrieve |
 | Live Agents | Watch agents pass work to each other and manage automation schedules |
 | Agent Monitor | Review agent status, performance, and execution history |
 | Cost Limits | Control AI spending |
 | Topics & Pillars | Manage editorial themes and individual topics |
-| Approvals | Review, edit, approve, or reject generated content |
+| Approvals | Review, edit, approve, reject, regenerate or delete posts |
 | Analytics | Track content performance, audience engagement, and AI usage costs |
 | Reports | View and print monthly performance reports |
-| Settings | Configure AI models, publishing, content pillars, branding, and mail |
+| Settings | Configure AI models, audience region, depth, length, publishing, content pillars, branding, and mail |
 | Integrations | Connect AI providers, Telegram, LinkedIn, Facebook, and email |
 | Team & Access | Manage Telegram approvers |
 | Audit Logs | Review approvals, publishing, and sign-off events |
@@ -257,8 +300,9 @@ See [`.env.example`](.env.example) for the full list.
 | `TELEGRAM_BOT_TOKEN`, `TELEGRAM_AUTHORIZED_USER_IDS` | Telegram bot and users allowed to approve content |
 | `LINKEDIN_CLIENT_ID`, `LINKEDIN_CLIENT_SECRET` | LinkedIn publishing integration |
 | `FACEBOOK_APP_ID`, `FACEBOOK_APP_SECRET` | Facebook publishing integration |
-| `DAILY_TOPIC_COUNT`, `TOPIC_REPEAT_DAYS` | Number of daily topics and the period before topics repeat |
-| `QUALITY_MINIMUM_SCORE`, `MAX_REVISION_ATTEMPTS` | Default quality threshold and revision limit |
+| `TOPIC_REPEAT_DAYS` | Period before topics repeat |
+| `DAILY_TOPIC_COUNT` | Ignored. Always one post per day |
+| `QUALITY_MINIMUM_SCORE`, `MAX_REVISION_ATTEMPTS` | Default quality threshold and revision limit (at most two rewrites per attempt) |
 
 ### Optional macOS service
 
@@ -272,7 +316,7 @@ To run the app directly on macOS without Docker, stop any existing deployment an
 4. For local use, keep `TELEGRAM_POLLING=true` and run the worker.
 5. For webhooks, set `TELEGRAM_POLLING=false` and `TELEGRAM_WEBHOOK_SECRET`. Register `https://your-domain/api/telegram/webhook` with Telegram, using that secret so Telegram sends it in the `X-Telegram-Bot-Api-Secret-Token` header.
 
-Send `/pending` to retrieve drafts waiting for review. See the [Telegram guide](docs/TELEGRAM.md) for all review actions.
+Send `/today` to open today's post or `/pending` to retrieve posts waiting for review. See the [Telegram guide](docs/TELEGRAM.md) for all review actions.
 
 ## Production deployment
 
@@ -320,7 +364,8 @@ GitHub Actions runs type checking, linting, unit and integration tests, and the 
 
 ## Limitations
 
-- Live evidence depends on third-party source availability. When feeds are thin, the desk assigns topics from editorial pillars and the knowledge base.
+- Evidence depends on third-party source availability. When feeds are thin, subjects come from each category's standing reference sources.
+- Regional reference detection uses a fixed list of countries, currencies, laws and regulators, backed by the quality reviewer.
 - Atlas Vector Search requires an Atlas cluster and index.
 - Automatic publishing requires LinkedIn and Meta developer app approval. Manual posting works without it.
-- Social media metrics are entered manually after publication.
+- Social media metrics are entered manually for each platform after publication.

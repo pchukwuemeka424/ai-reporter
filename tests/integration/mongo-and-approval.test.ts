@@ -5,7 +5,7 @@ import { ContentDraft } from "@/models/ContentDraft";
 import { ContentApproval } from "@/models/ContentApproval";
 import { TelegramNonce } from "@/models/TelegramNonce";
 import { applyApprovalDecision } from "@/services/approvals/approval.service";
-import { updateSettings } from "@/services/settings/settings.service";
+import { ensureDefaults, updateSettings } from "@/services/settings/settings.service";
 import { createTestClient } from "../helpers/client";
 
 let memory: MongoMemoryServer | null = null;
@@ -22,6 +22,9 @@ describe("mongodb approval integration", () => {
     const { resetEnvCache } = await import("@/config/env");
     resetEnvCache();
     await mongoose.connect(process.env.MONGODB_URI!, { dbName: process.env.MONGODB_DB });
+    // Seeding a fresh database belongs to setup, so it does not count against the first test.
+    await Promise.all(Object.values(mongoose.models).map((model) => model.init()));
+    await ensureDefaults();
   });
 
   afterAll(async () => {
@@ -29,7 +32,7 @@ describe("mongodb approval integration", () => {
     if (memory) await memory.stop();
   });
 
-  it("approves facebook independently of linkedin and rejects replayed callbacks", async () => {
+  it("approves one post independently of another and rejects replayed callbacks", async () => {
     const client = await createTestClient("Approvals");
     const topicId = new mongoose.Types.ObjectId();
     const facebook = await ContentDraft.create({
@@ -47,6 +50,7 @@ describe("mongodb approval integration", () => {
       clientId: client._id,
       topicId,
       platform: "linkedin",
+      scheduledDate: "2027-01-02",
       fullContent: "LinkedIn draft ".repeat(30) + " What will you change? #CyberSecurity",
       hashtags: ["#CyberSecurity"],
       status: "pending_approval",

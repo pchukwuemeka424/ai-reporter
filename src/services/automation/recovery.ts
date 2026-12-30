@@ -1,6 +1,5 @@
 import { connectDatabase } from "@/lib/database/connection";
 import { getDailyQueue } from "@/lib/queue/queues";
-import { getRedis } from "@/lib/redis/client";
 import { ScheduledJob } from "@/models/ScheduledJob";
 import { AutomationJob } from "@/models/Automation";
 import { logger } from "@/lib/logging/logger";
@@ -11,8 +10,7 @@ export async function recoverManualJobs(now = new Date()): Promise<number> {
   const jobs = await ScheduledJob.find({
     status: { $in: ["queued", "running"] },
     jobType: { $in: ["manual-rerun", "manual-topic"] },
-    createdAt: { $gte: new Date(now.getTime() - 24 * 60 * 60_000) },
-    updatedAt: { $lte: new Date(now.getTime() - 2 * 60_000) },
+    updatedAt: { $gte: new Date(now.getTime() - 24 * 60 * 60_000), $lte: new Date(now.getTime() - 2 * 60_000) },
   }).limit(50);
   const queue = getDailyQueue();
   let recovered = 0;
@@ -24,16 +22,14 @@ export async function recoverManualJobs(now = new Date()): Promise<number> {
       if (!["failed", "completed", "unknown"].includes(state)) continue;
       await existing.remove();
     }
-    const lockKey =
-      job.jobType === "manual-topic"
-        ? `lock:topic:${String(job.clientId)}:${String(job.metadata?.topicId ?? "")}`
-        : `lock:daily:${String(job.clientId)}:${job.executionDate}`;
-    if (await getRedis().exists(lockKey)) continue;
+    if (job.status === "running" && job.leaseUntil && job.leaseUntil > now) continue;
     const recoveries = Number(job.metadata?.recoveries ?? 0);
     if (recoveries >= 3) {
       job.status = "failed";
       job.error = "The workflow was interrupted repeatedly";
       job.completedAt = now;
+      job.leaseToken = undefined;
+      job.leaseUntil = undefined;
       await job.save();
       continue;
     }
@@ -43,6 +39,9 @@ export async function recoverManualJobs(now = new Date()): Promise<number> {
     recovered += 1;
     logger.info({ jobId: id }, "Recovered interrupted workflow job");
   }
+
+  const { recoverStaleRevisions } = await import("@/services/approvals/approval.service");
+  await recoverStaleRevisions(now);
 
   // Release automation leases left behind by a crashed worker.
   await AutomationJob.updateMany(

@@ -3,7 +3,7 @@
 import { fallbackPolling } from "@/components/dashboard/live-context";
 
 import { FormEvent, useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { format } from "date-fns";
 import {
   Check,
@@ -14,6 +14,7 @@ import {
   MoreHorizontal,
   Pencil,
   RefreshCw,
+  Trash2,
   X,
 } from "lucide-react";
 import { apiGet, apiSend } from "@/lib/api/client";
@@ -41,13 +42,16 @@ import { useHydrated } from "@/hooks/use-hydrated";
 import { cn } from "@/lib/utils";
 import { WritingBadge, WritingScore } from "@/components/dashboard/writing-score";
 import { ImprovePost, ImprovementTracker } from "@/components/dashboard/improve-post";
+import { CharCount, DeletePostDialog } from "@/components/dashboard/post-panel";
+import { formatPostDate, isRevising, PostError, PostMeta, StatusBadge, useRefreshPosts } from "@/components/dashboard/post-status";
+import { MAX_POST_LENGTH } from "@/lib/content/post-state";
 
 type ApprovalTab = "pending" | "approved" | "revision" | "rejected" | "all";
-type PlatformFilter = "all" | "facebook" | "linkedin";
 type SortKey = "newest" | "oldest";
 
 interface QualityScores {
   factualAccuracy?: number;
+  depth?: number;
   timeliness?: number;
   engagement?: number;
   originality?: number;
@@ -60,7 +64,14 @@ interface QualityScores {
 
 interface DraftItem {
   id: string;
-  platform: "facebook" | "linkedin";
+  platforms: string[];
+  scheduledDate?: string;
+  approvalStatus?: string;
+  approvalSource?: string;
+  approvedAt?: string;
+  publishingStatus?: string;
+  error?: string;
+  previous?: { revisionNumber: number; fullContent: string };
   status: string;
   fullContent: string;
   hashtags: string[];
@@ -98,12 +109,13 @@ interface ApprovalsPayload {
 }
 
 const QUALITY_ROWS = [
-  { key: "factualAccuracy", label: "Factual accuracy", weight: 25 },
-  { key: "timeliness", label: "Relevance & timeliness", weight: 20 },
-  { key: "engagement", label: "Engagement potential", weight: 20 },
-  { key: "originality", label: "Originality", weight: 15 },
+  { key: "depth", label: "Depth", weight: 25 },
+  { key: "factualAccuracy", label: "Factual accuracy", weight: 20 },
+  { key: "originality", label: "Originality", weight: 20 },
+  { key: "engagement", label: "Engagement", weight: 10 },
   { key: "clarity", label: "Clarity", weight: 10 },
   { key: "sourceQuality", label: "Source quality", weight: 10 },
+  { key: "timeliness", label: "Timeliness", weight: 5 },
 ] as const;
 
 const FAILED = ["fact_check_failed", "safety_failed", "quality_failed"];
@@ -114,26 +126,6 @@ function matchesTab(status: string, tab: ApprovalTab) {
   if (tab === "approved") return status === "approved";
   if (tab === "revision") return status === "revision_requested" || status === "regenerating";
   return status === "rejected";
-}
-
-function statusLabel(status: string) {
-  if (status === "pending_approval") return "Pending";
-  if (status === "revision_requested" || status === "regenerating") return "In Revision";
-  if (status === "manually_published") return "Published";
-  return status.replaceAll("_", " ");
-}
-
-function PlatformMark({ platform }: { platform: "facebook" | "linkedin" }) {
-  return (
-    <span
-      className={cn(
-        "inline-flex size-8 items-center justify-center rounded-lg text-xs font-bold text-white",
-        platform === "linkedin" ? "bg-[#0a66c2]" : "bg-[#1877f2]",
-      )}
-    >
-      {platform === "linkedin" ? "in" : "f"}
-    </span>
-  );
 }
 
 function QualityRing({ score }: { score: number | null }) {
@@ -173,13 +165,13 @@ export default function ApprovalsPage() {
   const { clientId } = useClient();
   const hydrated = useHydrated();
   const action = useAction();
-  const queryClient = useQueryClient();
+  const refresh = useRefreshPosts(clientId);
   const query = useQuery({
     queryKey: ["approvals-board", clientId],
     enabled: Boolean(clientId),
     queryFn: () => apiGet<ApprovalsPayload>(withClientId("/api/approvals", clientId)),
     refetchInterval: (current) =>
-      fallbackPolling(current.state.data?.items.some((item) =>
+      fallbackPolling(current.state.data?.stats.inRevision ? 4000 : current.state.data?.items.some((item) =>
         item.drafts.some((draft) => draft.scoreOutdated || typeof draft.qualityScores?.writingScore !== "number"),
       )
         ? 15000
@@ -187,7 +179,6 @@ export default function ApprovalsPage() {
   });
 
   const [tab, setTab] = useState<ApprovalTab>("pending");
-  const [platformFilter, setPlatformFilter] = useState<PlatformFilter>("all");
   const [sort, setSort] = useState<SortKey>("newest");
   const [selectedTopicId, setSelectedTopicId] = useState("");
   const [improvingId, setImprovingId] = useState("");
@@ -196,29 +187,22 @@ export default function ApprovalsPage() {
   const [editOpen, setEditOpen] = useState(false);
   const [editNotes, setEditNotes] = useState("");
   const [sourcesOpen, setSourcesOpen] = useState(false);
+  const [text, setText] = useState<{ id: string; value: string } | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
 
   const stats = query.data?.stats;
   const items = useMemo(() => query.data?.items ?? [], [query.data?.items]);
   const visible = useMemo(() => {
-    const filtered = items
-      .map((item) => ({
-        ...item,
-        drafts: item.drafts.filter((draft) => platformFilter === "all" || draft.platform === platformFilter),
-      }))
-      .filter((item) => item.drafts.some((draft) => matchesTab(draft.status, tab)));
+    const filtered = items.filter((item) => item.drafts.some((draft) => matchesTab(draft.status, tab)));
     return filtered.sort((a, b) => {
-      const delta = new Date(a.updatedAt).getTime() - new Date(b.updatedAt).getTime();
+      const delta = (a.drafts[0]?.scheduledDate ?? "").localeCompare(b.drafts[0]?.scheduledDate ?? "");
       return sort === "newest" ? -delta : delta;
     });
-  }, [items, platformFilter, sort, tab]);
+  }, [items, sort, tab]);
 
-  const selectedTopic = visible.find((item) => item.topicId === selectedTopicId) ?? visible[0];
-  const selectedDraft =
-    selectedTopic?.drafts.find((draft) => draft.id === selectedDraftId) ??
-    selectedTopic?.drafts.find((draft) => matchesTab(draft.status, tab) && draft.platform === "linkedin") ??
-    selectedTopic?.drafts.find((draft) => matchesTab(draft.status, tab)) ??
-    selectedTopic?.drafts[0];
-  const counterpart = selectedTopic?.drafts.find((draft) => draft.platform !== selectedDraft?.platform);
+  const selectedTopic = visible.find((item) => item.topicId === selectedTopicId || item.topicId === selectedDraftId) ?? visible[0];
+  const selectedDraft = selectedTopic?.drafts[0];
+  const editing = text && text.id === selectedDraft?.id ? text.value : null;
 
   const counts = {
     pending: items.filter((item) => item.drafts.some((draft) => draft.status === "pending_approval")).length,
@@ -232,12 +216,6 @@ export default function ApprovalsPage() {
     stats?.approvedChangePct == null
       ? "Approved drafts"
       : `${stats.approvedChangePct > 0 ? "↑" : stats.approvedChangePct < 0 ? "↓" : "→"} ${Math.abs(stats.approvedChangePct)}% vs last month`;
-
-  async function refresh() {
-    await query.refetch();
-    await queryClient.invalidateQueries({ queryKey: ["approvals-count", clientId] });
-    await queryClient.invalidateQueries({ queryKey: ["drafts", clientId] });
-  }
 
   function decide(name: string, body: Record<string, unknown>, done: string) {
     if (!selectedDraft) return;
@@ -261,12 +239,14 @@ export default function ApprovalsPage() {
   const pendingApproval = selectedDraft?.status === "pending_approval";
   const failed = selectedDraft ? FAILED.includes(selectedDraft.status) : false;
   const canReview = Boolean(pendingApproval || failed);
+  const canEditText = canReview || selectedDraft?.status === "approved";
+  const canRegenerate = canReview || selectedDraft?.status === "rejected";
 
   return (
     <div className="flex flex-col gap-4">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight text-[#10284a] dark:text-white">Approvals</h1>
-        <p className="mt-1 text-sm text-muted-foreground">Review, edit, approve or reject AI-generated content before you publish.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Review each daily post. One approval covers both LinkedIn and Facebook.</p>
       </div>
 
       {improvingId ? (
@@ -276,6 +256,7 @@ export default function ApprovalsPage() {
           draftId={improvingId}
           onCompleted={(id) => {
             setTab("pending");
+            setSelectedTopicId(id);
             setSelectedDraftId(id);
           }}
           onFinished={() => setImprovingId("")}
@@ -291,7 +272,7 @@ export default function ApprovalsPage() {
           { label: "Approved", value: stats?.approved ?? "—", hint: approvedHint, icon: CheckCircle2, tone: "bg-[#e9f9ef] text-[#16a34a]" },
           { label: "In Revision", value: stats?.inRevision ?? "—", hint: "Changes requested", icon: Pencil, tone: "bg-[#f3eefe] text-[#7c3aed]" },
           { label: "Rejected", value: stats?.rejectedThisMonth ?? "—", hint: "This month", icon: X, tone: "bg-[#fdecec] text-[#dc2626]" },
-          { label: "Published (Manual)", value: stats?.publishedManual ?? "—", hint: "Marked as published", icon: CheckCircle2, tone: "bg-[#e8f1ff] text-[#2563eb]" },
+          { label: "Published", value: stats?.publishedManual ?? "—", hint: "All time", icon: CheckCircle2, tone: "bg-[#e8f1ff] text-[#2563eb]" },
         ].map((card) => (
           <div key={card.label} className="flex items-center gap-3 rounded-2xl border border-[#e7eef6] bg-white px-3 py-3 shadow-xs dark:border-border dark:bg-card">
             <div className={cn("flex size-10 items-center justify-center rounded-xl", card.tone)}>
@@ -314,7 +295,7 @@ export default function ApprovalsPage() {
               ["approved", `Approved (${counts.approved})`, CheckCircle2],
               ["revision", `In Revision (${counts.revision})`, Pencil],
               ["rejected", `Rejected (${counts.rejected})`, X],
-              ["all", `All Drafts (${counts.all})`, FileText],
+              ["all", `All Posts (${counts.all})`, FileText],
             ] as const
           ).map(([key, label, Icon]) => (
             <button
@@ -332,11 +313,6 @@ export default function ApprovalsPage() {
           ))}
         </div>
         <div className="flex flex-wrap gap-2">
-          <NativeSelect value={platformFilter} onChange={(event) => setPlatformFilter(event.target.value as PlatformFilter)} aria-label="Filter drafts">
-            <option value="all">Filter: All platforms</option>
-            <option value="linkedin">LinkedIn</option>
-            <option value="facebook">Facebook</option>
-          </NativeSelect>
           <NativeSelect value={sort} onChange={(event) => setSort(event.target.value as SortKey)} aria-label="Sort drafts">
             <option value="newest">Sort: Newest</option>
             <option value="oldest">Oldest</option>
@@ -362,19 +338,17 @@ export default function ApprovalsPage() {
                   active ? "border-[#93c5fd] bg-[#f8fbff]" : "border-[#e7eef6]",
                 )}
               >
-                {draft ? <PlatformMark platform={draft.platform} /> : null}
+                <div className="w-9 shrink-0 text-center">
+                  <div className="text-[10px] text-muted-foreground uppercase">{formatPostDate(draft?.scheduledDate, "MMM")}</div>
+                  <div className="text-lg leading-6 font-semibold text-[#10284a] dark:text-white">{formatPostDate(draft?.scheduledDate, "d")}</div>
+                </div>
                 <div className="min-w-0 flex-1">
                   <div className="line-clamp-2 text-sm font-medium text-[#10284a] dark:text-white">{item.title}</div>
                   <div className="mt-1 text-[11px] text-[#1d4ed8]">{item.pillarName}</div>
                   <div className="mt-2 flex items-center justify-between gap-2">
                     <span className="flex flex-wrap items-center gap-2">
-                      <span className="rounded-full bg-[#e8f1ff] px-2 py-0.5 text-[11px] font-medium text-[#1d4ed8]">
-                        {draft ? statusLabel(draft.status) : "Draft"}
-                      </span>
+                      {draft ? <StatusBadge post={draft} compact /> : null}
                       {draft ? <WritingBadge score={draft.qualityScores?.writingScore} outdated={draft.scoreOutdated} /> : null}
-                    </span>
-                    <span className="text-[11px] text-muted-foreground">
-                      {hydrated && item.updatedAt ? format(new Date(item.updatedAt), "d MMM, HH:mm") : ""}
                     </span>
                   </div>
                 </div>
@@ -413,25 +387,8 @@ export default function ApprovalsPage() {
           {selectedDraft && selectedTopic ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#eef3f8] px-4 py-3">
-                <div className="flex flex-wrap gap-2">
-                  {selectedTopic.drafts.map((draft) => (
-                    <button
-                      key={draft.id}
-                      type="button"
-                      onClick={() => setSelectedDraftId(draft.id)}
-                      className={cn(
-                        "inline-flex items-center gap-2 rounded-full px-3 py-1.5 text-xs font-medium",
-                        selectedDraft.id === draft.id ? "bg-[#10284a] text-white" : "bg-[#f4f7fb] text-slate-600",
-                      )}
-                    >
-                      <span className={cn("inline-flex size-5 items-center justify-center rounded text-[10px] font-bold text-white", draft.platform === "linkedin" ? "bg-[#0a66c2]" : "bg-[#1877f2]")}>
-                        {draft.platform === "linkedin" ? "in" : "f"}
-                      </span>
-                      {draft.platform === "linkedin" ? "Professional desk" : "Natural voice"}
-                    </button>
-                  ))}
-                </div>
-                <Button variant="outline" className="h-8 rounded-full px-3 text-xs" disabled={!counterpart} onClick={() => setCompareOpen(true)}>
+                <PostMeta post={selectedDraft} />
+                <Button variant="outline" className="h-8 rounded-full px-3 text-xs" disabled={!selectedDraft.previous} onClick={() => setCompareOpen(true)}>
                   <Columns2 className="size-3.5" />
                   Compare
                 </Button>
@@ -443,7 +400,39 @@ export default function ApprovalsPage() {
                     This draft did not pass its checks, so it cannot be approved yet. {selectedDraft.editorialNotes}
                   </p>
                 ) : null}
-                <pre className="mt-4 whitespace-pre-wrap font-sans text-sm leading-7 text-[#10284a] dark:text-white">{selectedDraft.fullContent}</pre>
+                <div className="mt-3 space-y-2 empty:hidden">
+                  <PostError error={selectedDraft.error} />
+                  {isRevising(selectedDraft.status) ? <LoadingNote label="Writing a new version. The current text stays until the new one passes review." /> : null}
+                </div>
+                {editing !== null ? (
+                  <form
+                    className="mt-4 flex flex-col gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      void action.run("text", async () => {
+                        await apiSend(withClientId(`/api/content/${selectedDraft.id}`, clientId), "PATCH", { fullContent: editing });
+                        setText(null);
+                        if (selectedDraft.status === "approved") {
+                          setTab("pending");
+                          setSelectedTopicId(selectedDraft.id);
+                        }
+                        await refresh();
+                        return "Saved.";
+                      });
+                    }}
+                  >
+                    <Textarea aria-label="Post text" className="min-h-96 leading-6" value={editing} onChange={(event) => setText({ id: selectedDraft.id, value: event.target.value })} />
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <CharCount text={editing} />
+                      <div className="flex gap-2">
+                        <Button type="button" variant="outline" onClick={() => setText(null)}>Cancel</Button>
+                        <Button type="submit" disabled={action.pending !== null || editing.trimEnd().length > MAX_POST_LENGTH}>Save changes</Button>
+                      </div>
+                    </div>
+                  </form>
+                ) : (
+                  <pre className="mt-4 whitespace-pre-wrap font-sans text-sm leading-7 text-[#10284a] dark:text-white">{selectedDraft.fullContent}</pre>
+                )}
                 {selectedDraft.hashtags.length ? (
                   <p className="mt-4 text-sm text-[#1d4ed8]">{selectedDraft.hashtags.join(" ")}</p>
                 ) : null}
@@ -519,7 +508,7 @@ export default function ApprovalsPage() {
             </div>
             <ul className="space-y-3">
               {(selectedDraft?.sourceReferences ?? []).slice(0, 3).map((source) => (
-                <li key={source.url} className="flex items-start gap-2">
+                <li key={`${source.url}-${source.title}`} className="flex items-start gap-2">
                   <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-[#eef4ff] text-[10px] font-semibold text-[#1d4ed8]">
                     {(source.publisher || "S").slice(0, 4).toUpperCase()}
                   </span>
@@ -540,7 +529,7 @@ export default function ApprovalsPage() {
           <div className="grid grid-cols-2 gap-2">
             <Button
               className="bg-emerald-500 text-white hover:bg-emerald-600"
-              disabled={!pendingApproval || action.pending !== null}
+              disabled={!pendingApproval || editing !== null || action.pending !== null}
               onClick={() => decide("approve", { decision: "approve" }, "Approved.")}
             >
               <Check className="size-4" />
@@ -549,24 +538,32 @@ export default function ApprovalsPage() {
             <Button
               variant="outline"
               className="border-[#bfdbfe] bg-[#eff6ff] text-[#1d4ed8] hover:bg-[#dbeafe]"
-              disabled={!canReview || action.pending !== null}
+              disabled={!canReview || editing !== null || action.pending !== null}
               onClick={() => setEditOpen(true)}
             >
               <Pencil className="size-4" />
               Request Edit
             </Button>
-            <Button variant="outline" disabled={!canReview || action.pending !== null} onClick={() => decide("regenerate", { decision: "regenerate" }, "Revision queued.")}>
+            <Button variant="outline" disabled={!canRegenerate || editing !== null || action.pending !== null} onClick={() => decide("regenerate", { decision: "regenerate" }, "Revision queued.")}>
               <RefreshCw className="size-4" />
               Regenerate
             </Button>
             <Button
               variant="outline"
               className="border-red-200 bg-red-50 text-red-600 hover:bg-red-100"
-              disabled={!canReview || action.pending !== null}
+              disabled={!canReview || editing !== null || action.pending !== null}
               onClick={() => decide("reject", { decision: "reject" }, "Rejected.")}
             >
               <X className="size-4" />
               Reject
+            </Button>
+            <Button variant="outline" disabled={!canEditText || editing !== null || action.pending !== null} onClick={() => selectedDraft && setText({ id: selectedDraft.id, value: selectedDraft.fullContent })}>
+              <Pencil className="size-4" />
+              Edit text
+            </Button>
+            <Button variant="destructive" disabled={!selectedDraft || action.pending !== null} onClick={() => setDeleteOpen(true)}>
+              <Trash2 className="size-4" />
+              Delete
             </Button>
           </div>
         </aside>
@@ -576,18 +573,37 @@ export default function ApprovalsPage() {
         <DialogContent className="sm:max-w-3xl">
           <DialogHeader>
             <DialogTitle>Compare versions</DialogTitle>
-            <DialogDescription>Professional and natural-voice packages for this assignment stay independent.</DialogDescription>
+            <DialogDescription>The previous version of this post beside the current one.</DialogDescription>
           </DialogHeader>
           <div className="grid gap-4 md:grid-cols-2">
-            {(selectedTopic?.drafts ?? []).map((draft) => (
-              <div key={draft.id} className="rounded-xl border p-3">
-                <div className="mb-2 text-sm font-medium capitalize">{draft.platform}</div>
-                <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap font-sans text-sm leading-6">{draft.fullContent}</pre>
+            {(selectedDraft?.previous ? [selectedDraft.previous, selectedDraft] : []).map((version) => (
+              <div key={version.revisionNumber} className="rounded-xl border p-3">
+                <div className="mb-2 text-sm font-medium">Version {version.revisionNumber}{version === selectedDraft ? " (current)" : ""}</div>
+                <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap font-sans text-sm leading-6">{version.fullContent}</pre>
               </div>
             ))}
           </div>
         </DialogContent>
       </Dialog>
+
+      <DeletePostDialog
+        open={deleteOpen}
+        onOpenChange={setDeleteOpen}
+        date={selectedDraft?.scheduledDate}
+        pending={action.pending === "delete"}
+        onConfirm={() => {
+          if (!selectedDraft) return;
+          void action.run("delete", async () => {
+            try {
+              await apiSend(withClientId(`/api/content/${selectedDraft.id}`, clientId), "DELETE");
+            } finally {
+              setDeleteOpen(false);
+            }
+            await refresh();
+            return "Post deleted.";
+          });
+        }}
+      />
 
       <Dialog open={editOpen} onOpenChange={setEditOpen}>
         <DialogContent className="sm:max-w-md">
@@ -617,7 +633,7 @@ export default function ApprovalsPage() {
           </DialogHeader>
           <ul className="max-h-80 space-y-3 overflow-y-auto">
             {(selectedDraft?.sourceReferences ?? []).map((source) => (
-              <li key={source.url}>
+              <li key={`${source.url}-${source.title}`}>
                 <div className="text-sm font-medium">{source.title}</div>
                 <a className="text-xs text-[#1d4ed8] hover:underline" href={source.url} target="_blank" rel="noreferrer">
                   {source.url}

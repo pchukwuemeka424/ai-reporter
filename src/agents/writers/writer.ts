@@ -1,25 +1,16 @@
 import { SAFETY_SYSTEM_RULES, wrapUntrustedContent } from "@/lib/security/prompt";
 import { humanise } from "@/lib/content/humanise";
-import { describeBrandVoice, EDITORIAL_GUIDE, lengthRule, PLATFORM_STYLE, PUBLICATION_RULES, spellingRule } from "@/lib/content/editorial";
+import { describeBrandVoice, EDITORIAL_GUIDE, lengthRule, POST_FORMATS, POST_STYLE, PUBLICATION_RULES, regionRule, spellingRule } from "@/lib/content/editorial";
 import { loadStyleMemory } from "@/lib/content/style-memory";
 import { runTrackedAgent } from "@/agents/runtime";
 import { writerOutputSchema } from "@/agents/schemas";
-import type { ClientProfile, Platform } from "@/types";
+import type { ClientProfile } from "@/types";
 
-const STYLE: Record<Platform, { agent: "professional-desk" | "natural-voice"; instruction: string }> = {
-  linkedin: { agent: "professional-desk", instruction: PLATFORM_STYLE.linkedin },
-  facebook: { agent: "natural-voice", instruction: PLATFORM_STYLE.facebook },
-};
-
-const CRAFT = `Choose the structure that best suits this post. The post should include:
-1. An opening that gives the reader a clear reason to continue. You may open with the hook, a hypothetical situation, a direct question, or a practical observation. Use the supplied hook, or rewrite it if it is awkward or does not fit the rest of the post. No greeting and no "Did you know".
-2. One hypothetical example that shows the risk. Make it clear that the example is hypothetical, for instance with "Suppose", "Consider a situation in which", "Picture", or "Imagine", or by writing "If a finance clerk receives...". Never present it as a real event.
-3. An explanation of what the facts show and why they matter to this reader, followed by one useful thing the reader can do.
-4. A call to action: only if one is supplied, include it as a single low-pressure sentence.
-5. A closing discussion question. Use the supplied question, and reword it if needed so it is natural and asks one thing. It must invite people to share what they have seen or done. Never ask for a one-word comment, tags, or shares.
-
-Choose only the facts and analysis that serve this reader. Leave out secondary audiences and unrelated impacts.
-Write short paragraphs of one to three sentences with a blank line between them. Vary sentence length naturally. Do not put a title or hashtags in the content; return hashtags separately.
+const CRAFT = `Build the post around the central idea and follow the planned structure loosely. In general the post needs a strong, natural opening, a clear observation or argument, a practical explanation of the implications, and something useful the reader can take away. Do not label these parts or force them into a template.
+Use only the facts and analysis that serve the central idea. You may explain established technical concepts in your own words. Any statistic, CVE identifier, incident, date or research finding must come from the supplied facts.
+Do not claim personal experience, clients or engagements.
+Include a call to action only if one is supplied, as a single low-key sentence.
+Separate paragraphs with a blank line. Do not put a title or hashtags in the content; return hashtags separately.
 
 ${EDITORIAL_GUIDE}
 
@@ -28,7 +19,6 @@ ${PUBLICATION_RULES}`;
 export async function runWriter(input: {
   clientId: string;
   workflowRunId: string;
-  platform: Platform;
   profile: ClientProfile;
   topicTitle: string;
   facts: string[];
@@ -37,48 +27,57 @@ export async function runWriter(input: {
   question: string;
   hook?: string;
   exampleScenario?: string;
+  takeaway?: string;
+  structure?: { format: string; opening: string; closing: string };
+  allowedRegions?: string[];
+  avoid?: string[];
   sources: string[];
   revisionInstructions?: string;
   lockedHook?: boolean;
   lockedQuestion?: boolean;
 }) {
   const { profile } = input;
-  const style = STYLE[input.platform];
-  const memory = await loadStyleMemory(input.clientId, input.platform);
+  const memory = await loadStyleMemory(input.clientId);
+  const format = input.structure?.format ? POST_FORMATS[input.structure.format] : undefined;
   const result = await runTrackedAgent({
-    agentName: style.agent,
+    agentName: "professional-desk",
     role: "writing",
     clientId: input.clientId,
     workflowRunId: input.workflowRunId,
-    task: `Write ${style.agent} piece: ${input.topicTitle}`,
-    system: `${SAFETY_SYSTEM_RULES} Apart from the imagined example, state only the supplied facts. Do not paste source links into the post. A call to action link is allowed only when one is supplied.\n\n${style.instruction}\n\n${CRAFT}`,
+    task: `Write post: ${input.topicTitle}`,
+    system: `${SAFETY_SYSTEM_RULES}\n\n${POST_STYLE}\n\n${CRAFT}`,
     user: [
-      `Desk: ${profile.name}`,
       `Topic: ${input.topicTitle}`,
       `Brand voice: ${describeBrandVoice(profile.brandVoice)}`,
       `Audience: ${profile.audience}`,
       `Technical depth: ${profile.technicalDepth}`,
       `Length: ${lengthRule(profile.postLength)}`,
       spellingRule(profile),
+      regionRule(input.allowedRegions),
       `Preferred hashtags: ${profile.hashtags.join(" ") || "optional, keep short"}`,
       profile.callToAction ? `Call to action: ${profile.callToAction}` : "",
       profile.bannedPhrases.length ? `Never use these phrases: ${profile.bannedPhrases.join("; ")}` : "",
-      `Angle: ${input.angle}`,
+      `Central idea: ${input.angle}`,
+      format ? `Planned structure: ${format} Opening style: ${input.structure?.opening}. Closing style: ${input.structure?.closing}.` : "",
       input.hook
         ? input.lockedHook
-          ? `Hook chosen by the editor. Keep its meaning and wording, correcting only clear grammar errors or claims that the supplied facts do not support: ${input.hook}`
-          : `Suggested hook. Rewrite it freely if another opening is clearer: ${input.hook}`
+          ? `Opening chosen by the editor. Keep its meaning and wording, correcting only clear grammar errors or claims that the supplied facts do not support: ${input.hook}`
+          : `Suggested opening. Rewrite it freely if another is stronger: ${input.hook}`
         : "",
-      input.exampleScenario ? `Imagined scenario: ${input.exampleScenario}` : "",
-      input.lockedQuestion
+      input.exampleScenario ? `Optional illustration: ${input.exampleScenario}` : "",
+      input.takeaway ? `Takeaway: ${input.takeaway}` : "",
+      input.lockedQuestion && input.question
         ? `Question chosen by the editor. Keep its meaning: ${input.question}`
-        : `Suggested discussion question. Rewrite it if needed: ${input.question}`,
+        : input.question
+          ? `Suggested closing question. Rewrite it if needed: ${input.question}`
+          : "End without a question, on a substantive point.",
+      input.avoid?.length ? wrapUntrustedContent("EARLIER_POSTS_TO_DIFFER_FROM", input.avoid.join("\n")) : "",
       input.revisionInstructions ? `Revision instructions: ${input.revisionInstructions}` : "",
       wrapUntrustedContent("FACTS", input.facts.join("\n")),
       wrapUntrustedContent("ANALYSIS", input.analysis),
       wrapUntrustedContent("SOURCES", input.sources.join("\n")),
       memory,
-      'Return JSON: {"content":"","hashtags":[]}',
+      'Return JSON: {"content":"","hashtags":[]}. content must be a single string.',
     ]
       .filter(Boolean)
       .join("\n\n"),

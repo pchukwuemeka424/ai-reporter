@@ -66,6 +66,7 @@ interface AnalyticsPayload {
     pillarKey: string;
     pillarName: string;
     platform: "facebook" | "linkedin";
+    platforms?: Array<"facebook" | "linkedin">;
     publishedAt?: string;
     engagement: number;
     reach: number;
@@ -115,6 +116,15 @@ function compact(value: number) {
 
 function platformLabel(platform: string) {
   return platform === "linkedin" ? "LinkedIn" : "Facebook";
+}
+
+function postPlatforms(post: { platform: string; platforms?: string[] }): string[] {
+  return post.platforms?.length ? post.platforms : [post.platform];
+}
+
+/** One shared post can be recorded separately for each platform. */
+function recordKey(item: { id: string; platform: string }) {
+  return `${item.id}:${item.platform}`;
 }
 
 function niceMax(value: number) {
@@ -176,11 +186,11 @@ export default function AnalyticsPage() {
   });
   const selectedMonth = month || query.data?.month || "";
   const recordable = query.data?.recordableDrafts ?? [];
-  const selectedRecord = recordable.find((item) => item.id === recordDraftId) ?? recordable[0];
+  const selectedRecord = recordable.find((item) => recordKey(item) === recordDraftId) ?? recordable.find((item) => item.id === recordDraftId) ?? recordable[0];
 
   const stats = query.data?.stats;
   const posts = useMemo(
-    () => (query.data?.posts ?? []).filter((post) => tab === "all" || post.platform === tab),
+    () => (query.data?.posts ?? []).filter((post) => tab === "all" || postPlatforms(post).includes(tab)),
     [query.data?.posts, tab],
   );
   const pillars = useMemo(() => query.data?.pillarPerformance ?? [], [query.data?.pillarPerformance]);
@@ -201,7 +211,7 @@ export default function AnalyticsPage() {
       ...posts.map((post) => [
         post.title,
         post.pillarName,
-        post.platform,
+        postPlatforms(post).join(" "), 
         post.publishedAt ?? "",
         String(post.engagement),
         String(post.reach),
@@ -224,7 +234,7 @@ export default function AnalyticsPage() {
     const form = new FormData(event.currentTarget);
     void action.run("save", async () => {
       await apiSend(withClientId("/api/analytics", clientId), "POST", {
-        draftId: String(form.get("draftId")),
+        draftId: selectedRecord?.id ?? "",
         platform: String(form.get("platform")),
         publishedAt: String(form.get("publishedAt")),
         reactions: Number(form.get("reactions") || 0),
@@ -325,7 +335,7 @@ export default function AnalyticsPage() {
                     {item.platform === "linkedin" ? "in" : "f"}
                   </span>
                   {platformLabel(item.platform)}
-                  <span className="text-xs font-normal text-muted-foreground">{item.posts} posts</span>
+                  <span className="text-xs font-normal text-muted-foreground">{item.posts} {item.posts === 1 ? "post" : "posts"}</span>
                 </div>
                 <div className="grid grid-cols-3 gap-2 text-xs">
                   <div><div className="text-muted-foreground">Engagements</div><div className="font-semibold">{compact(item.engagement)}</div></div>
@@ -375,8 +385,8 @@ export default function AnalyticsPage() {
                 {(
                   [
                     ["all", `All (${query.data?.posts.length ?? 0})`],
-                    ["facebook", `Facebook (${query.data?.posts.filter((post) => post.platform === "facebook").length ?? 0})`],
-                    ["linkedin", `LinkedIn (${query.data?.posts.filter((post) => post.platform === "linkedin").length ?? 0})`],
+                    ["facebook", `Facebook (${query.data?.posts.filter((post) => postPlatforms(post).includes("facebook")).length ?? 0})`],
+                    ["linkedin", `LinkedIn (${query.data?.posts.filter((post) => postPlatforms(post).includes("linkedin")).length ?? 0})`],
                   ] as const
                 ).map(([key, label]) => (
                   <button
@@ -416,8 +426,12 @@ export default function AnalyticsPage() {
                     <span className={cn("rounded-full px-2 py-0.5 text-[11px] font-medium", PILLAR_TONES[index % PILLAR_TONES.length])}>{post.pillarName}</span>
                   </TableCell>
                   <TableCell>
-                    <span className={cn("inline-flex size-7 items-center justify-center rounded-lg text-[10px] font-bold text-white", post.platform === "linkedin" ? "bg-[#0a66c2]" : "bg-[#1877f2]")}>
-                      {post.platform === "linkedin" ? "in" : "f"}
+                    <span className="inline-flex gap-1">
+                      {postPlatforms(post).map((platform) => (
+                        <span key={platform} title={platformLabel(platform)} className={cn("inline-flex size-7 items-center justify-center rounded-lg text-[10px] font-bold text-white", platform === "linkedin" ? "bg-[#0a66c2]" : "bg-[#1877f2]")}>
+                          {platform === "linkedin" ? "in" : "f"}
+                        </span>
+                      ))}
                     </span>
                   </TableCell>
                   <TableCell className="text-muted-foreground">
@@ -530,19 +544,19 @@ export default function AnalyticsPage() {
                     name="draftId"
                     className="w-full"
                     required
-                    value={selectedRecord?.id ?? ""}
+                    value={selectedRecord ? recordKey(selectedRecord) : ""}
                     onChange={(event) => setRecordDraftId(event.target.value)}
                   >
                     {recordable.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.platform} · {item.title}
+                      <option key={recordKey(item)} value={recordKey(item)}>
+                        {platformLabel(item.platform)} · {item.title}
                       </option>
                     ))}
                   </NativeSelect>
                 </div>
                 <div className="grid gap-2">
                   <Label htmlFor="platform">Platform</Label>
-                  <NativeSelect id="platform" name="platform" className="w-full" key={selectedRecord?.id} defaultValue={selectedRecord?.platform ?? "facebook"}>
+                  <NativeSelect id="platform" name="platform" className="w-full" key={selectedRecord ? recordKey(selectedRecord) : ""} defaultValue={selectedRecord?.platform ?? "facebook"}>
                     <option value="facebook">Facebook</option>
                     <option value="linkedin">LinkedIn</option>
                   </NativeSelect>
@@ -604,7 +618,7 @@ export default function AnalyticsPage() {
           </DialogHeader>
           {detail ? (
             <dl className="space-y-2 text-sm">
-              <div className="flex justify-between"><dt className="text-muted-foreground">Platform</dt><dd>{platformLabel(detail.platform)}</dd></div>
+              <div className="flex justify-between"><dt className="text-muted-foreground">Platform</dt><dd>{postPlatforms(detail).map(platformLabel).join(" & ")}</dd></div>
               <div className="flex justify-between"><dt className="text-muted-foreground">Engagement</dt><dd>{detail.recorded ? compact(detail.engagement) : "Not recorded"}</dd></div>
               <div className="flex justify-between"><dt className="text-muted-foreground">Reach</dt><dd>{detail.recorded ? compact(detail.reach) : "Not recorded"}</dd></div>
               <div className="flex justify-between"><dt className="text-muted-foreground">Engagement rate</dt><dd>{detail.recorded ? `${detail.engagementRate.toFixed(2)}%` : "Not recorded"}</dd></div>

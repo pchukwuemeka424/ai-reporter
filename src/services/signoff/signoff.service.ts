@@ -1,6 +1,8 @@
 import { createHash, randomBytes } from "node:crypto";
 import { getEnv } from "@/config/env";
 import { connectDatabase } from "@/lib/database/connection";
+import { platformsLabel, postPlatforms } from "@/lib/content/post-state";
+import { composePostText, hashPostText } from "@/lib/content/post-text";
 import { UserError } from "@/lib/errors";
 import { Client } from "@/models/Client";
 import { ContentDraft } from "@/models/ContentDraft";
@@ -59,7 +61,9 @@ export async function readSignOff(token: string) {
   if (!draft || !client) throw new UserError("This sign-off link has expired", 404);
   return {
     clientName: client.name,
-    platform: draft.platform,
+    platform: platformsLabel(draft),
+    platforms: postPlatforms(draft),
+    scheduledDate: draft.scheduledDate,
     fullContent: draft.fullContent,
     status: draft.status,
     expiresAt: link.expiresAt,
@@ -96,7 +100,9 @@ export async function submitSignOff(input: { token: string; decision: "approve" 
     draftId: String(draft._id),
     clientId: String(link.clientId),
     decision: "approve",
-    notes: input.comment?.trim() || "Approved by the client",
+    source: "dashboard",
+    expectedContentHash: hashPostText(composePostText(draft)),
+    notes: input.comment?.trim() ? `Approved by the client through a sign-off link: ${input.comment.trim()}` : "Approved by the client through a sign-off link",
   });
   link.decision = "approve";
   link.comment = input.comment?.trim();

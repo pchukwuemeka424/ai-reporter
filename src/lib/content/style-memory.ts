@@ -2,20 +2,31 @@ import { wrapUntrustedContent } from "@/lib/security/prompt";
 import { logger } from "@/lib/logging/logger";
 import { ContentDraft } from "@/models/ContentDraft";
 import { EditorialFeedback } from "@/models/EditorialFeedback";
-import type { Platform } from "@/types";
+import { EDITORIAL_VERSION } from "@/lib/content/post-state";
 
 const clip = (text: string | null | undefined, max: number) => (text ?? "").trim().slice(0, max);
 
 /** Recent corrections and approved posts for this client, used only as guidance on style. */
-export async function loadStyleMemory(clientId: string, platform: Platform): Promise<string> {
+export async function loadStyleMemory(clientId: string): Promise<string> {
   try {
+    // Posts written before the consultant standard are not used as examples.
+    const current = await ContentDraft.find({ clientId, editorialVersion: EDITORIAL_VERSION })
+      .sort({ updatedAt: -1 })
+      .limit(50)
+      .select("_id")
+      .lean();
+    if (!current.length) return "";
     const [feedback, approved] = await Promise.all([
-      EditorialFeedback.find({ clientId, status: "completed" })
+      EditorialFeedback.find({ clientId, status: "completed", draftId: { $in: current.map((item) => item._id) } })
         .sort({ createdAt: -1 })
         .limit(3)
         .select("originalContent revisedContent revisionInstructions reviewerFeedback")
         .lean(),
-      ContentDraft.find({ clientId, platform, status: { $in: ["approved", "published", "manually_published"] } })
+      ContentDraft.find({
+        clientId,
+        editorialVersion: EDITORIAL_VERSION,
+        status: { $in: ["approved", "published", "manually_published"] },
+      })
         .sort({ updatedAt: -1 })
         .limit(2)
         .select("fullContent")
@@ -52,7 +63,7 @@ export async function loadStyleMemory(clientId: string, platform: Platform): Pro
     }
     if (!parts.length) return "";
     return [
-      "Use the following previous work only to learn this client's preferred style. Do not copy its wording, reuse its facts, or repeat its opening. Current editorial standards take priority.",
+      "Use the following previous work only to learn this client's preferred style. Do not copy its wording, reuse its facts, or repeat its opening, structure or argument. Current editorial standards take priority.",
       ...parts,
     ].join("\n\n");
   } catch (error) {

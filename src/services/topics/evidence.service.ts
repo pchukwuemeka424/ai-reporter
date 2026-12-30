@@ -1,7 +1,8 @@
-import { PILLAR_REFERENCES } from "@/config/defaults";
+import { PILLAR_REFERENCES, type PillarReference } from "@/config/defaults";
 import { UserError } from "@/lib/errors";
 import { isCostLimitError } from "@/lib/llm/budget-error";
 import { logger } from "@/lib/logging/logger";
+import { getLlmCompleteOverride } from "@/lib/llm/client";
 import { hashContent } from "@/lib/rag/extract";
 import { fetchReadableDocument } from "@/lib/research/fetch";
 import { topicMatchScore } from "@/lib/topics/scoring";
@@ -12,7 +13,7 @@ import { retrieveRelevantChunks } from "@/lib/rag/retrieve";
 import type { ConfirmedFact, EvidenceRecord, RetrievedChunk, SourceReliability } from "@/types";
 
 const MIN_TEXT_LENGTH = 40;
-const EXCERPT_LENGTH = 2500;
+const EXCERPT_LENGTH = 3000;
 /** Topics a person typed search this far back, not just the last few days. */
 export const MANUAL_LOOKBACK_DAYS = 90;
 const MANUAL_STORY_LIMIT = 4;
@@ -29,7 +30,7 @@ interface TopicSources {
   cveIds?: string[];
 }
 
-interface StoredSource {
+export interface StoredSource {
   _id: unknown;
   url: string;
   title: string;
@@ -57,10 +58,7 @@ function toEvidence(sources: StoredSource[]): EvidenceRecord[] {
     }));
 }
 
-/**
- * Evidence for one assignment: the sources attached to it. Never the rest of the
- * day's intelligence, and never CVE-linked extras.
- */
+/** Evidence for one assignment: the sources attached to it, never the rest of the day's intelligence. */
 export async function loadTopicEvidence(topic: TopicSources): Promise<EvidenceRecord[]> {
   const ids = topic.sourceIds ?? [];
   const primary = ids.length ? await ResearchSource.find({ _id: { $in: ids } }).lean<StoredSource[]>() : [];
@@ -89,14 +87,15 @@ interface GatherInput extends TopicSources {
 }
 
 /**
- * Evidence for a run. Desk assignments keep to their attached sources. Topics a
- * person entered also search older stories and the knowledge base, and pillars
- * with standing guidance can use it.
+ * Evidence for a run. Desk assignments keep to the sources chosen for them.
+ * Topics a person entered also search older stories, standing guidance and the
+ * knowledge base.
  */
 export async function gatherTopicEvidence(topic: GatherInput): Promise<EvidenceRecord[]> {
   const manual = topic.origin === "manual";
   const query = [topic.seedTopic, topic.title, topic.description].filter(Boolean).join(" ");
-  const references = await loadPillarReferences(topic.pillarKey, query);
+  const needsReferences = manual || (topic.kind === "evergreen" && !topic.sourceIds?.length);
+  const references = needsReferences ? await loadPillarReferences(topic.pillarKey, query) : [];
 
   if (!manual && references.length === 0) {
     if (topic.kind === "evergreen" && !topic.sourceIds?.length) {
@@ -130,7 +129,7 @@ export async function gatherTopicEvidence(topic: GatherInput): Promise<EvidenceR
 
 /** Stored stories that genuinely match a typed topic, best first. */
 export async function findStoredStories(query: string): Promise<StoredSource[]> {
-  const stories = await loadRecentIntelligence(MANUAL_LOOKBACK_DAYS);
+  const stories = await loadRecentIntelligence(MANUAL_LOOKBACK_DAYS, "posts");
   const ids = stories
     .map((story) => ({ story, score: topicMatchScore(query, story.title, story.summary) }))
     .filter((row) => row.score > 0)
@@ -199,27 +198,40 @@ export async function attachSourceLink(url: string): Promise<StoredSource> {
   }
 }
 
-/** Standing guidance for a pillar, most relevant first. Refreshed monthly, and a stored copy survives a failed refresh. */
+let referenceFetcher: ((url: string) => Promise<{ text: string }>) | null = null;
+
+export function setReferenceFetcher(fetcher: typeof referenceFetcher): void {
+  referenceFetcher = fetcher;
+}
+
+async function loadReference(reference: PillarReference): Promise<StoredSource | null> {
+  const stored = await ResearchSource.findOne({ sourceKey: reference.key }).sort({ retrievedAt: -1 }).lean<StoredSource>();
+  if (stored && Date.now() - new Date(stored.retrievedAt).getTime() < REFERENCE_REFRESH_MS) return stored;
+  // Runs against a stubbed model stay offline.
+  if (!referenceFetcher && (getLlmCompleteOverride() || process.env.NODE_ENV === "test")) return stored ?? null;
+  try {
+    const page = await (referenceFetcher ?? fetchReadableDocument)(reference.url);
+    const start = reference.startAt ? page.text.indexOf(reference.startAt) : 0;
+    if (start < 0) throw new Error("The expected section is missing from the page");
+    const text = page.text.slice(start);
+    if (text.length < 500) throw new Error("The reference page has too little readable text");
+    return await storePage({ ...reference, sourceKey: reference.key, text });
+  } catch (error) {
+    logger.warn({ err: error, url: reference.url }, "Pillar reference could not be refreshed");
+    return stored ?? null;
+  }
+}
+
+/** Every standing reference for a category. Refreshed monthly, and a stored copy survives a failed refresh. */
+export async function loadAllPillarReferences(pillarKey: string): Promise<StoredSource[]> {
+  const loaded = await Promise.all((PILLAR_REFERENCES[pillarKey] ?? []).map(loadReference));
+  return loaded.filter((source): source is StoredSource => source !== null);
+}
+
+/** Standing guidance for a category, most relevant first. */
 async function loadPillarReferences(pillarKey: string, query: string): Promise<StoredSource[]> {
-  const references = PILLAR_REFERENCES[pillarKey] ?? [];
-  if (!references.length) return [];
-  const loaded = await Promise.all(
-    references.map(async (reference) => {
-      const stored = await ResearchSource.findOne({ sourceKey: reference.key }).sort({ retrievedAt: -1 }).lean<StoredSource>();
-      if (stored && Date.now() - new Date(stored.retrievedAt).getTime() < REFERENCE_REFRESH_MS) return stored;
-      try {
-        const page = await fetchReadableDocument(reference.url);
-        const start = reference.startAt ? page.text.indexOf(reference.startAt) : 0;
-        if (start < 0) throw new Error("The expected section is missing from the page");
-        return await storePage({ ...reference, sourceKey: reference.key, text: page.text.slice(start) });
-      } catch (error) {
-        logger.warn({ err: error, url: reference.url }, "Pillar reference could not be refreshed");
-        return stored ?? null;
-      }
-    }),
-  );
+  const loaded = await loadAllPillarReferences(pillarKey);
   return loaded
-    .filter((source): source is StoredSource => source !== null)
     .map((source, index) => ({ source, index, score: topicMatchScore(query, source.title, source.extractedContent ?? "") }))
     .sort((a, b) => b.score - a.score || a.index - b.index)
     .slice(0, REFERENCE_LIMIT)

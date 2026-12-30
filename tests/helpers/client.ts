@@ -8,3 +8,10 @@ export function createTestClient(name: string, overrides: Record<string, unknown
     ...overrides,
   });
 }
+
+let fixtureDay = 0;
+/** A different calendar date for each fixture post, since a date holds one post. */
+export function nextFixtureDate(): string {
+  fixtureDay += 1;
+  return new Date(Date.UTC(2027, 0, 1 + fixtureDay)).toISOString().slice(0, 10);
+}

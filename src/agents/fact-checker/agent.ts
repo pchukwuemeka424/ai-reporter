@@ -5,7 +5,6 @@ import { factCheckOutputSchema } from "@/agents/schemas";
 export async function runFactCheckAgent(input: {
   clientId: string;
   workflowRunId: string;
-  platform: "facebook" | "linkedin";
   content: string;
   facts: string[];
   evidenceText: string;
@@ -16,9 +15,12 @@ export async function runFactCheckAgent(input: {
     role: "factChecking",
     clientId: input.clientId,
     workflowRunId: input.workflowRunId,
-    task: `Fact-check ${input.platform} draft`,
-    system: `${SAFETY_SYSTEM_RULES} Reject unsupported claims, fabricated statistics, invented incidents, and generic scare lines. A failed check must set passed to false. A scenario that is clearly hypothetical, for example one introduced with "Picture", "Imagine", "Suppose", "Consider a situation in which", or a conditional "If a clerk receives a call...", is an illustration and not a claim, so do not list it as an issue. Still reject it if it names a real victim, includes a statistic, or is written as something that happened. Opinions, advice, questions to the reader, and the call to action are not factual claims. A plain-language rewording of a confirmed fact is supported. The post is not allowed to name sources, so never reject a supported statement because it lacks an attribution in the post. Do not require the draft to cite sources.
-List in issues only problems that must be fixed before publishing, each as one sentence that quotes the words and says what is wrong. Do not list claims that are supported. If nothing needs fixing, return empty lists. A country name or a named organisation in the draft is an issue.`,
+    task: "Fact-check post",
+    system: `${SAFETY_SYSTEM_RULES} You are the fact checker. Reject fabricated or unsupported statistics, invented incidents, vulnerability details or CVE identifiers missing from the evidence, invented research findings or quotations, false statements about named organisations or products, invented client stories or personal anecdotes, and technically incorrect explanations. A failed check must set passed to false.
+Accept without a citation: accurate explanations of established technical concepts and standard practice, reasoned analysis of implications, professional opinion, advice, questions to the reader, and the call to action. A natural general or conditional example, such as "When a team connects an assistant to a shared drive..." or "If an attacker obtains a session token...", is an illustration and not a claim. Still reject an illustration that names a real victim, includes an invented statistic, or is presented as a real event.
+A plain-language rewording of a confirmed fact is supported. Naming a vendor, product or standard is acceptable when what is said about it is accurate. Do not require the draft to cite sources.
+A question that asks about the reader's own experience or team makes no claim about the author. Whether a post ends with a question is an editorial choice and never a factual issue.
+List in issues only problems that must be fixed before publishing, each as one sentence that quotes the words and says what is wrong. Do not list supported claims or matters of style. If nothing needs fixing, return empty lists.`,
     user: [
       wrapUntrustedContent("DRAFT", input.content),
       wrapUntrustedContent("CONFIRMED_FACTS", input.facts.join("\n")),

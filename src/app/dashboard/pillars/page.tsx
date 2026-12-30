@@ -250,7 +250,7 @@ export default function PillarsPage() {
         <div>
           <h1 className="text-2xl font-semibold tracking-tight text-[#10284a] dark:text-white">Topics & Pillars</h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            Editorial beats for original AI-risk reporting: attacker strategy, phishing, deepfakes, business danger, schools, and vibe coding.
+            Subject categories for daily posts across technology, cybersecurity, privacy and AI.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -287,7 +287,7 @@ export default function PillarsPage() {
             icon: CalendarDays,
             tone: "bg-[#e8f1ff] text-[#2563eb]",
           },
-          { label: "Scheduled Topics", value: stats?.scheduledTopics ?? "—", hint: "Next 7 days", icon: CalendarDays, tone: "bg-[#f3eefe] text-[#7c3aed]" },
+          { label: "Scheduled Posts", value: stats?.scheduledTopics ?? "—", hint: "Next 7 days", icon: CalendarDays, tone: "bg-[#f3eefe] text-[#7c3aed]" },
           {
             label: "Published Topics",
             value: stats?.publishedTopics ?? "—",

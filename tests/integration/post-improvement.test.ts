@@ -7,7 +7,7 @@ import { getImprovement, requestImprovement, runImprovement } from "@/services/c
 import { listPostScores } from "@/services/content/scoring.service";
 import { startTestDatabase, stopTestDatabase } from "../helpers/database";
 import { createTestClient } from "../helpers/client";
-import { GOOD_POST, installFakeLlm, removeFakeLlm } from "../helpers/fake-llm";
+import { DISTINCT_POSTS, GOOD_POST, installFakeLlm, removeFakeLlm } from "../helpers/fake-llm";
 
 vi.mock("@/services/topics/evidence.service", () => ({
   loadTopicEvidence: async () => [],
@@ -18,7 +18,7 @@ beforeAll(startTestDatabase);
 afterAll(stopTestDatabase);
 afterEach(removeFakeLlm);
 
-const ORIGINAL = GOOD_POST.replace("A cloned voice is now a business risk.", "Your colleague's voice is no longer proof of your colleague.");
+const ORIGINAL = DISTINCT_POSTS[7];
 
 async function setup(overrides: Record<string, unknown> = {}) {
   const client = await createTestClient("Improve");
@@ -67,11 +67,10 @@ describe("improving a saved post", () => {
     expect(improved?.revisionNumber).toBe(2);
     expect(improved?.improvementFrom?.writingScore).toBe(6);
 
-    const original = await ContentDraft.findById(draftId).lean();
-    expect(original?.fullContent).toBe(ORIGINAL);
-    expect(original?.status).toBe("revision_requested");
+    expect(result.resultDraftId).toBe(draftId);
+    expect(improved?.revisions[0].fullContent).toBe(ORIGINAL);
+    expect(await ContentDraft.countDocuments({ clientId })).toBe(1);
     const list = await listPostScores({ clientId });
-    expect(list.items.find((item) => item.id === draftId)?.improvement.canImprove).toBe(false);
     expect(list.items.find((item) => item.id === result.resultDraftId)?.improvement.canImprove).toBe(true);
   });
 

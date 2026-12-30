@@ -6,6 +6,8 @@ const FAILED: DraftStatus[] = ["fact_check_failed", "safety_failed", "quality_fa
 export function canApplyDecision(status: DraftStatus, decision: ApprovalDecision): boolean {
   if (decision === "view_sources") return true;
   if (status === "pending_approval") return true;
+  // A rejected post stays rejected until someone asks for a new version.
+  if (status === "rejected") return decision === "regenerate";
   return FAILED.includes(status) && decision !== "approve";
 }
 
@@ -22,11 +24,4 @@ export function nextStatusForDecision(decision: ApprovalDecision): DraftStatus |
     default:
       return null;
   }
-}
-
-export function assertIndependentPlatforms(
-  facebookStatus: DraftStatus,
-  linkedinStatus: DraftStatus,
-): boolean {
-  return facebookStatus !== undefined && linkedinStatus !== undefined;
 }
